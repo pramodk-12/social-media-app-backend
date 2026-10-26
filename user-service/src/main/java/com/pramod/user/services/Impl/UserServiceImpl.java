@@ -20,11 +20,12 @@ public class UserServiceImpl implements UserService {
     @Override
     public void createUser(UserDto dto) {
         UserEntity user = UserEntity.builder()
+                .id(dto.getId())
                 .username(dto.getUsername())
                 .email(dto.getEmail())
                 .bio(dto.getBio())
                 .accountStatus("ACTIVE")
-                .accountCreatedAt(String.valueOf(System.currentTimeMillis()))
+                .accountCreatedAt(dto.getAccountCreatedAt())
                 .build();
         userRepository.save(user);
     }

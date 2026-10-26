@@ -10,6 +10,7 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor
 @Builder
 public class UserDto {
+    private String id; // auth-service user id; only used on create
     private String username;
     private String email;
     private String name;

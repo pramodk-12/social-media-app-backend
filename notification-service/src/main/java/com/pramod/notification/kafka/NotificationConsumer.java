@@ -4,7 +4,7 @@ import com.pramod.common.events.CommentCreatedEvent;
 import com.pramod.common.events.FollowCreatedEvent;
 import com.pramod.common.events.PostLikedEvent;
 import com.pramod.notification.entities.NotificationEntity;
-import com.pramod.notification.respositories.NotificationRepository;
+import com.pramod.notification.repositories.NotificationRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Service;
@@ -15,7 +15,7 @@ import java.time.Instant;
 @Service
 @RequiredArgsConstructor
 public class NotificationConsumer {
-    private static NotificationRepository notificationRepository;
+    private final NotificationRepository notificationRepository;
 
     @KafkaListener(topics = "follow.created", groupId = "notification-service-group")
     public void handleFollow(FollowCreatedEvent event) {

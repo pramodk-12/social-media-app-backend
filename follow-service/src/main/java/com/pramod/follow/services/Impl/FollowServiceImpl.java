@@ -40,6 +40,7 @@ public class FollowServiceImpl implements FollowService {
         followRepository.save(follow);
         kafkaTemplate.send("follow.created",
                 new FollowCreatedEvent(followerId, followingId));
+
     }
 
     public void unfollow(String followerId, String followingId) {

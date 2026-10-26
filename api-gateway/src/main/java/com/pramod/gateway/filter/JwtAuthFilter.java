@@ -1,11 +1,14 @@
 package com.pramod.gateway.filter;
 
+import com.pramod.common.security.GatewayHeaders;
 import com.pramod.common.security.JwtTokenUtil;
 import lombok.RequiredArgsConstructor;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
+import org.springframework.core.Ordered;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ServerWebExchange;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
@@ -15,7 +18,11 @@ import java.nio.charset.StandardCharsets;
 
 @Component
 @RequiredArgsConstructor
-public class JwtAuthFilter implements GlobalFilter {
+public class JwtAuthFilter implements GlobalFilter, Ordered {
+
+    // Runs before RateLimiterFilter so the limiter can key on the authenticated user
+    public static final int ORDER = -2;
+
     private final JwtTokenUtil jwtTokenUtil;
 
     @Override
@@ -24,7 +31,7 @@ public class JwtAuthFilter implements GlobalFilter {
         String path = exchange.getRequest().getURI().getPath();
 
         if (path.startsWith("/auth/")) {
-            return chain.filter(exchange);
+            return chain.filter(withIdentity(exchange, null, null));
         }
 
         String authHeader = exchange.getRequest().getHeaders().getFirst(HttpHeaders.AUTHORIZATION);
@@ -33,35 +40,44 @@ public class JwtAuthFilter implements GlobalFilter {
             return unauthorized(exchange, "Missing or invalid Authorization header");
         }
 
+        String username;
+        String userId;
         try {
             String token = authHeader.substring(7);
 
-            String username = jwtTokenUtil.extractUsername(token);
-            String userId = jwtTokenUtil.extractUserId(token);
+            username = jwtTokenUtil.extractUsername(token);
+            userId = jwtTokenUtil.extractUserId(token);
 
             if (!jwtTokenUtil.isTokenValid(token, username)) {
                 return unauthorized(exchange, "Invalid token");
             }
-
-            // 🔥 Skip mutation for multipart
-            if (exchange.getRequest().getHeaders().getContentType() != null &&
-                    exchange.getRequest().getHeaders().getContentType()
-                            .isCompatibleWith(org.springframework.http.MediaType.MULTIPART_FORM_DATA)) {
-                return chain.filter(exchange);
-            }
-
-            ServerWebExchange mutatedExchange = exchange.mutate()
-                    .request(exchange.getRequest().mutate()
-                            .header("X-User-Name", username)
-                            .header("X-User-Id", userId)
-                            .build())
-                    .build();
-
-            return chain.filter(mutatedExchange);
-
         } catch (Exception e) {
             return unauthorized(exchange, "Token expired or invalid");
         }
+
+        // Applies to multipart too: only headers change, the body stream is untouched
+        return chain.filter(withIdentity(exchange, userId, username));
+    }
+
+    @Override
+    public int getOrder() {
+        return ORDER;
+    }
+
+    // Always drops client-supplied identity headers so they can't be spoofed, then sets them from the token
+    private ServerWebExchange withIdentity(ServerWebExchange exchange, String userId, String username) {
+        ServerHttpRequest request = exchange.getRequest().mutate()
+                .headers(headers -> {
+                    headers.remove(GatewayHeaders.USER_ID);
+                    headers.remove(GatewayHeaders.USER_NAME);
+                    if (userId != null) {
+                        headers.set(GatewayHeaders.USER_ID, userId);
+                        headers.set(GatewayHeaders.USER_NAME, username);
+                    }
+                })
+                .build();
+
+        return exchange.mutate().request(request).build();
     }
 
     private Mono<Void> unauthorized(ServerWebExchange exchange, String message) {

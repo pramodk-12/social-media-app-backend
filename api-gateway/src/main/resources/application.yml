@@ -18,8 +18,8 @@ spring:
           filters:
             - name: CircuitBreaker
               args:
-                name: userServiceCB
-                fallbackUri: forward:/fallback/user
+                name: authServiceCB
+                fallbackUri: forward:/fallback/auth
 
         - id: user-service
           uri: http://localhost:8082
@@ -43,6 +43,10 @@ spring:
           uri: http://localhost:8085
           predicates:
             - Path=/api/notifications/**
+        - id: feed-service
+          uri: http://localhost:8086
+          predicates:
+            - Path=/api/feed/**
 
 logging:
   level:
@@ -57,7 +61,7 @@ security:
 resilience4j:
   circuitbreaker:
     instances:
-      userServiceCB:
+      authServiceCB:
         slidingWindowSize: 10
         failureRateThreshold: 50
         waitDurationInOpenState: 10s

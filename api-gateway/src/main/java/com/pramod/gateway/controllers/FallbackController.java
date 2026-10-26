@@ -12,14 +12,14 @@ import reactor.core.publisher.Mono;
 @RequestMapping("/fallback")
 public class FallbackController {
 
-    @RequestMapping("/user")
-    public Mono<ResponseEntity<String>> userFallback(ServerHttpRequest request) {
+    @RequestMapping("/auth")
+    public Mono<ResponseEntity<String>> authFallback(ServerHttpRequest request) {
         String method = request.getMethod().name();
         String path = request.getURI().getPath();
 
         return Mono.just(ResponseEntity
                 .status(503)
-                .body("User service is down. Method: " + method + ", Path: " + path));
+                .body("Auth service is down. Method: " + method + ", Path: " + path));
     }
 
     @RequestMapping("/post")

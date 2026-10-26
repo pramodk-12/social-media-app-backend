@@ -16,6 +16,8 @@ public class KafkaConsumer {
     @KafkaListener(topics = "user.created", groupId = "user-service-group")
     public void handleUserCreated(UserCreatedEvent event) {
         UserDto dto = new UserDto();
+        // Reuse the auth id so the userId in the JWT resolves to this profile
+        dto.setId(event.getUserId());
         dto.setUsername(event.getUsername());
         dto.setEmail(event.getEmail());
         dto.setAccountCreatedAt(event.getCreatedAt());

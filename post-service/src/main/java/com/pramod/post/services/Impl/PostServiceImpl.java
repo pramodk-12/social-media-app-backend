@@ -2,6 +2,7 @@ package com.pramod.post.services.Impl;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.pramod.common.events.PostCreatedEvent;
 import com.pramod.post.dto.PostDto;
 import com.pramod.post.entities.OutboxEvent;
 import com.pramod.post.entities.PostEntity;
@@ -18,6 +19,8 @@ import java.util.List;
 @Service
 @RequiredArgsConstructor
 public class PostServiceImpl implements PostService {
+
+    private static final String POST_CREATED_TOPIC = "post.created";
 
     private final PostRepository postRepository;
     private final OutboxRepository outboxRepository;
@@ -37,13 +40,21 @@ public class PostServiceImpl implements PostService {
         PostEntity savedPost = postRepository.save(post);
 
         // 2. Create Outbox Event
+        PostCreatedEvent postCreatedEvent = new PostCreatedEvent(
+                savedPost.getId(),
+                savedPost.getUserId(),
+                savedPost.getCaption(),
+                savedPost.getCreatedAt()
+        );
+
         try {
             OutboxEvent event = OutboxEvent.builder()
                     .aggregateType("POST")
-                    .aggregateId(savedPost.getId().toString())
-                    .eventType("POST_CREATED")
-                    .payload(objectMapper.writeValueAsString(savedPost)) // Map entity to event
-                    .status("PENDING")
+                    .aggregateId(savedPost.getId())
+                    .eventType(POST_CREATED_TOPIC)
+                    .payloadType(PostCreatedEvent.class.getName())
+                    .payload(objectMapper.writeValueAsString(postCreatedEvent))
+                    .status(OutboxEvent.STATUS_NEW)
                     .createdAt(Instant.now().toString())
                     .build();
 

@@ -33,7 +33,7 @@ public class PostController {
     @PostMapping(value = "/create", consumes = "multipart/form-data")
     public ResponseEntity<PostEntity> createPost(
             @RequestParam("image") MultipartFile image,
-            @RequestParam("userId") String userId,
+            @RequestHeader("X-User-Id") String userId, // set by the gateway from the JWT, never by the client
             @RequestParam("caption") String caption
     ) throws IOException {
         // Validate image

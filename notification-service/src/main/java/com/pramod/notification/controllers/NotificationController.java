@@ -1,7 +1,7 @@
 package com.pramod.notification.controllers;
 
 import com.pramod.notification.entities.NotificationEntity;
-import com.pramod.notification.respositories.NotificationRepository;
+import com.pramod.notification.repositories.NotificationRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
