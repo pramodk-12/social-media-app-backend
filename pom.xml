@@ -27,6 +27,8 @@
         <spring.boot.version>3.4.5</spring.boot.version>
         <jjwt.version>0.11.5</jjwt.version>
         <spring.kafka.version>3.1.0</spring.kafka.version>
+        <!-- 2.8.8 is the last springdoc release targeting Spring Boot 3.4 -->
+        <springdoc.version>2.8.8</springdoc.version>
     </properties>
 
     <dependencyManagement>
@@ -45,6 +47,21 @@
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
+            <dependency>
+                <groupId>org.springdoc</groupId>
+                <artifactId>springdoc-openapi-starter-common</artifactId>
+                <version>${springdoc.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.springdoc</groupId>
+                <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
+                <version>${springdoc.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.springdoc</groupId>
+                <artifactId>springdoc-openapi-starter-webflux-ui</artifactId>
+                <version>${springdoc.version}</version>
+            </dependency>
         </dependencies>
     </dependencyManagement>
 
@@ -58,6 +75,9 @@
                     <configuration>
                         <source>${java.version}</source>
                         <target>${java.version}</target>
+                        <!-- Keeps parameter names in bytecode: Spring 6.1+ needs them to bind
+                             unnamed @PathVariable/@RequestParam (spring-boot-starter-parent sets this) -->
+                        <parameters>true</parameters>
                         <annotationProcessorPaths>
                             <path>
                                 <groupId>org.projectlombok</groupId>

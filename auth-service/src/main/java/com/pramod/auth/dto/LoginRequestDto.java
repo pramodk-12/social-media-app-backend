@@ -1,15 +1,9 @@
 package com.pramod.auth.dto;
 
-import lombok.AllArgsConstructor;
-import lombok.Builder;
-import lombok.Data;
-import lombok.NoArgsConstructor;
+import jakarta.validation.constraints.NotBlank;
 
-@Data
-@AllArgsConstructor
-@NoArgsConstructor
-@Builder
-public class LoginRequestDto {
-    private String username;
-    private String password;
+public record LoginRequestDto(
+        @NotBlank String username,
+        @NotBlank String password
+) {
 }

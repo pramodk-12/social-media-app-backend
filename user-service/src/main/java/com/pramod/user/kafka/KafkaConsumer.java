@@ -21,7 +21,6 @@ public class KafkaConsumer {
         dto.setUsername(event.getUsername());
         dto.setEmail(event.getEmail());
         dto.setAccountCreatedAt(event.getCreatedAt());
-        dto.setBio("My Bio");
         userService.createUser(dto);
     }
 }

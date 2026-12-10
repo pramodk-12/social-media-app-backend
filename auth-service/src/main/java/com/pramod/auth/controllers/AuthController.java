@@ -1,14 +1,14 @@
 package com.pramod.auth.controllers;
 
+import com.pramod.auth.dto.AuthResponse;
 import com.pramod.auth.dto.LoginRequestDto;
 import com.pramod.auth.dto.RegisterRequestDto;
+import com.pramod.auth.dto.RegisterResponse;
 import com.pramod.auth.services.AuthService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
-import org.springframework.http.ResponseEntity;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
-
-import java.util.Map;
 
 @RestController
 @RequestMapping("/auth")
@@ -18,15 +18,13 @@ public class AuthController {
     private final AuthService authService;
 
     @PostMapping("/login")
-    public ResponseEntity<?> login(@Valid @RequestBody LoginRequestDto request) {
-        String token = authService.login(request);
-        return ResponseEntity.ok(Map.of("token", token));
+    public AuthResponse login(@Valid @RequestBody LoginRequestDto request) {
+        return authService.login(request);
     }
 
     @PostMapping("/register")
-    public ResponseEntity<?> register(@Valid @RequestBody RegisterRequestDto request) {
-        return ResponseEntity.ok(Map.of(
-                "message", authService.register(request)
-        ));
+    @ResponseStatus(HttpStatus.CREATED)
+    public RegisterResponse register(@Valid @RequestBody RegisterRequestDto request) {
+        return authService.register(request);
     }
 }

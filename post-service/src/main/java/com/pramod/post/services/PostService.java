@@ -1,12 +1,13 @@
 package com.pramod.post.services;
 
-import com.pramod.post.dto.PostDto;
-import com.pramod.post.entities.PostEntity;
+import com.pramod.post.dto.CreatePostRequest;
+import com.pramod.post.dto.PostResponse;
+
 import java.util.List;
 
 public interface PostService {
-    PostEntity createPost(PostDto dto);
-    List<PostEntity> getPostsByUser(String userId);
-    PostEntity getPostById(String postId);
-    void deletePost(String postId);
+    PostResponse createPost(String userId, CreatePostRequest request);
+    List<PostResponse> getPostsByUser(String userId);
+    PostResponse getPostById(String postId);
+    void deletePost(String postId, String currentUserId);
 }

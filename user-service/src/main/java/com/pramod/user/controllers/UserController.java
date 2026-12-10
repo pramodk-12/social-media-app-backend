@@ -1,14 +1,16 @@
 package com.pramod.user.controllers;
 
-import com.pramod.user.dto.UserDto;
-import com.pramod.user.entities.UserEntity;
+import com.pramod.user.dto.UpdateProfileRequest;
+import com.pramod.user.dto.UserProfileResponse;
 import com.pramod.user.services.UserService;
-import org.springframework.http.ResponseEntity;
+import jakarta.validation.Valid;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
-import java.util.List;
-import java.util.Map;
-
+/**
+ * Writes only go through /me, where the user id comes from the authenticated identity,
+ * never from the URL. That makes it impossible to edit someone else's profile.
+ */
 @RestController
 @RequestMapping("/api/users")
 public class UserController {
@@ -18,46 +20,24 @@ public class UserController {
         this.userService = userService;
     }
 
-//    @PostMapping
-//    public ResponseEntity<UserEntity> create(@RequestBody UserDto dto) {
-//        return ResponseEntity.ok(userService.createUser(dto));
-//    }
+    @GetMapping("/me")
+    public UserProfileResponse getMe(@AuthenticationPrincipal String userId) {
+        return UserProfileResponse.ownerView(userService.getUserById(userId));
+    }
+
+    @PatchMapping("/me")
+    public UserProfileResponse updateMe(@AuthenticationPrincipal String userId,
+                                        @Valid @RequestBody UpdateProfileRequest request) {
+        return UserProfileResponse.ownerView(userService.updateProfile(userId, request));
+    }
 
     @GetMapping("/{id}")
-    public ResponseEntity<UserEntity> getById(@PathVariable("id") String id) {
-        return ResponseEntity.ok(userService.getUserById(id));
+    public UserProfileResponse getById(@PathVariable("id") String id) {
+        return UserProfileResponse.publicView(userService.getUserById(id));
     }
 
     @GetMapping("/username/{username}")
-    public ResponseEntity<UserEntity> getByUsername(@PathVariable("username") String username) {
-        return ResponseEntity.of(userService.getUserByUsername(username));
-    }
-
-    @GetMapping
-    public ResponseEntity<List<UserEntity>> getAll() {
-        return ResponseEntity.ok(userService.getAllUsers());
-    }
-
-    @PutMapping("/{id}")
-    public ResponseEntity<UserEntity> update(@PathVariable("id") String id, @RequestBody UserDto dto) {
-        return ResponseEntity.ok(userService.updateUser(id, dto));
-    }
-
-    @DeleteMapping("/{id}")
-    public ResponseEntity<Void> delete(@PathVariable("id") String id) {
-        userService.deleteUser(id);
-        return ResponseEntity.noContent().build();
-    }
-
-    @GetMapping("/me")
-    public ResponseEntity<?> getCurrentUser(
-            @RequestHeader("X-User-Name") String username,
-            @RequestHeader("X-User-Id") String userId
-    ) {
-        return ResponseEntity.ok(Map.of(
-                "userId", userId,
-                "username", username
-        ));
+    public UserProfileResponse getByUsername(@PathVariable("username") String username) {
+        return UserProfileResponse.publicView(userService.getUserByUsername(username));
     }
 }
-

@@ -1,9 +1,11 @@
 package com.pramod.auth.services;
 
+import com.pramod.auth.dto.AuthResponse;
 import com.pramod.auth.dto.LoginRequestDto;
 import com.pramod.auth.dto.RegisterRequestDto;
+import com.pramod.auth.dto.RegisterResponse;
 
 public interface AuthService {
-    String register(RegisterRequestDto request);
-    String login(LoginRequestDto request);
+    RegisterResponse register(RegisterRequestDto request);
+    AuthResponse login(LoginRequestDto request);
 }

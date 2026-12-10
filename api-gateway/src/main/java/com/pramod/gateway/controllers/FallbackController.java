@@ -1,35 +1,24 @@
 package com.pramod.gateway.controllers;
 
+import com.pramod.gateway.web.ProblemResponseWriter;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
-import org.springframework.http.server.reactive.ServerHttpRequest;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
-import reactor.core.publisher.Mono;
+import org.springframework.web.server.ServerWebExchange;
 
+/** Target of the circuit breakers' fallbackUri: forward:/fallback/{service}. */
 @RestController
 @RequestMapping("/fallback")
 public class FallbackController {
 
-    @RequestMapping("/auth")
-    public Mono<ResponseEntity<String>> authFallback(ServerHttpRequest request) {
-        String method = request.getMethod().name();
-        String path = request.getURI().getPath();
-
-        return Mono.just(ResponseEntity
-                .status(503)
-                .body("Auth service is down. Method: " + method + ", Path: " + path));
+    // Every HTTP method: a forwarded request keeps its original method (POST, DELETE, ...)
+    @RequestMapping("/{service}")
+    public ResponseEntity<ProblemDetail> fallback(@PathVariable String service, ServerWebExchange exchange) {
+        ProblemDetail problem = ProblemResponseWriter.problem(exchange, HttpStatus.SERVICE_UNAVAILABLE,
+                "The " + service + " service is temporarily unavailable. Please retry later.");
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(problem);
     }
-
-    @RequestMapping("/post")
-    public Mono<ResponseEntity<String>> postFallback(ServerHttpRequest request) {
-        String method = request.getMethod().name();
-        String path = request.getURI().getPath();
-
-        return Mono.just(ResponseEntity
-                .status(503)
-                .body("Post service is down. Method: " + method + ", Path: " + path));
-    }
-
 }

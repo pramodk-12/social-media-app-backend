@@ -14,5 +14,6 @@ public interface FollowRepository extends MongoRepository<FollowEntity, String> 
 
     Optional<FollowEntity> findByFollowerIdAndFollowingId(String followerId, String followingId);
 
-    void deleteByFollowerIdAndFollowingId(String followerId, String followingId);
+    /** Returns how many follow records were deleted (0 or 1). */
+    long deleteByFollowerIdAndFollowingId(String followerId, String followingId);
 }

@@ -1,36 +1,29 @@
 package com.pramod.notification.controllers;
 
-import com.pramod.notification.entities.NotificationEntity;
-import com.pramod.notification.repositories.NotificationRepository;
+import com.pramod.notification.dto.NotificationResponse;
+import com.pramod.notification.services.NotificationService;
 import lombok.RequiredArgsConstructor;
-import org.springframework.http.ResponseEntity;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
+
+import java.util.List;
 
 @RestController
 @RequestMapping("/api/notifications")
 @RequiredArgsConstructor
 public class NotificationController {
 
-    private final NotificationRepository repository;
+    private final NotificationService notificationService;
 
     @GetMapping
-    public ResponseEntity<?> getNotifications(
-            @RequestHeader("X-User-Id") String userId
-    ) {
-        return ResponseEntity.ok(
-                repository.findByUserIdOrderByCreatedAtDesc(userId)
-        );
+    public List<NotificationResponse> getNotifications(@AuthenticationPrincipal String userId) {
+        return notificationService.getNotifications(userId);
     }
 
     @PutMapping("/{id}/read")
-    public ResponseEntity<?> markAsRead(@PathVariable String id) {
-
-        NotificationEntity notification =
-                repository.findById(id).orElseThrow();
-
-        notification.setRead(true);
-        repository.save(notification);
-
-        return ResponseEntity.ok("Marked as read");
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void markAsRead(@PathVariable String id, @AuthenticationPrincipal String userId) {
+        notificationService.markAsRead(id, userId);
     }
 }

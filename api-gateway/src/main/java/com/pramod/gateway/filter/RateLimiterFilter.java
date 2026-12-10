@@ -1,6 +1,7 @@
 package com.pramod.gateway.filter;
 
 import com.pramod.common.security.GatewayHeaders;
+import com.pramod.gateway.web.ProblemResponseWriter;
 import lombok.RequiredArgsConstructor;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
@@ -23,6 +24,7 @@ import java.time.Duration;
 public class RateLimiterFilter implements GlobalFilter, Ordered {
 
     private final ReactiveStringRedisTemplate redisTemplate;
+    private final ProblemResponseWriter problemWriter;
 
     private static final int AUTH_LIMIT = 10;
     private static final int API_LIMIT = 100;
@@ -47,8 +49,8 @@ public class RateLimiterFilter implements GlobalFilter, Ordered {
                                 .then(chain.filter(exchange));
                     }
                     if(count > limit) {
-                        exchange.getResponse().setStatusCode(HttpStatus.TOO_MANY_REQUESTS);
-                        return exchange.getResponse().setComplete();
+                        return problemWriter.write(exchange, HttpStatus.TOO_MANY_REQUESTS,
+                                "Rate limit exceeded. Please retry later.");
                     }
 
                     return chain.filter(exchange);

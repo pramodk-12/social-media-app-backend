@@ -15,7 +15,8 @@ public class PostEntity {
     private String userId;
     private String caption;
     private String location;
-    private String imageUrl;
+    private String imageUrl; // legacy: only set on posts created before imageKey existed
+    private String imageKey; // storage key; the public URL is derived from it when read
     private String createdAt;
 }
 

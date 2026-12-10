@@ -2,10 +2,10 @@ package com.pramod.gateway.filter;
 
 import com.pramod.common.security.GatewayHeaders;
 import com.pramod.common.security.JwtTokenUtil;
+import com.pramod.gateway.web.ProblemResponseWriter;
 import lombok.RequiredArgsConstructor;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.core.Ordered;
-import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.server.reactive.ServerHttpRequest;
@@ -14,7 +14,7 @@ import org.springframework.web.server.ServerWebExchange;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
 import reactor.core.publisher.Mono;
 
-import java.nio.charset.StandardCharsets;
+import java.util.List;
 
 @Component
 @RequiredArgsConstructor
@@ -23,14 +23,18 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
     // Runs before RateLimiterFilter so the limiter can key on the authenticated user
     public static final int ORDER = -2;
 
+    // Routed paths reachable without a token: login/register, images for <img> tags, API docs
+    private static final List<String> PUBLIC_PREFIXES = List.of("/auth/", "/images/", "/aggregate/");
+
     private final JwtTokenUtil jwtTokenUtil;
+    private final ProblemResponseWriter problemWriter;
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
 
         String path = exchange.getRequest().getURI().getPath();
 
-        if (path.startsWith("/auth/")) {
+        if (PUBLIC_PREFIXES.stream().anyMatch(path::startsWith)) {
             return chain.filter(withIdentity(exchange, null, null));
         }
 
@@ -81,12 +85,7 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
     }
 
     private Mono<Void> unauthorized(ServerWebExchange exchange, String message) {
-        exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
-
-        byte[] bytes = message.getBytes(StandardCharsets.UTF_8);
-        DataBuffer buffer = exchange.getResponse().bufferFactory().wrap(bytes);
-
-        return exchange.getResponse().writeWith(Mono.just(buffer));
+        return problemWriter.write(exchange, HttpStatus.UNAUTHORIZED, message);
     }
 
 }
