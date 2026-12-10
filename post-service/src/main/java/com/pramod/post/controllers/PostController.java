@@ -1,16 +1,17 @@
 package com.pramod.post.controllers;
 
+import com.pramod.common.pagination.CursorPage;
 import com.pramod.post.dto.CreatePostRequest;
 import com.pramod.post.dto.PostResponse;
 import com.pramod.post.services.PostService;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
-
-import java.util.List;
 
 @RestController
 @RequestMapping("/api/posts")
@@ -27,8 +28,11 @@ public class PostController {
     }
 
     @GetMapping("/user/{userId}")
-    public List<PostResponse> getPostsByUser(@PathVariable String userId) {
-        return postService.getPostsByUser(userId);
+    public CursorPage<PostResponse> getPostsByUser(
+            @PathVariable String userId,
+            @RequestParam(required = false) String cursor,
+            @RequestParam(defaultValue = "" + CursorPage.DEFAULT_LIMIT) @Min(1) @Max(CursorPage.MAX_LIMIT) int limit) {
+        return postService.getPostsByUser(userId, cursor, limit);
     }
 
     @GetMapping("/{postId}")

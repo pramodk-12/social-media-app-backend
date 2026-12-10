@@ -26,7 +26,7 @@ public class OutboxPublisher {
     @Scheduled(fixedRate = 5000)
     public void publishEvents() {
 
-        List<OutboxEvent> events = outboxRepository.findByStatus(OutboxEvent.STATUS_NEW);
+        List<OutboxEvent> events = outboxRepository.findTop100ByStatusOrderByCreatedAtAsc(OutboxEvent.STATUS_NEW);
 
         for (OutboxEvent event : events) {
             try {

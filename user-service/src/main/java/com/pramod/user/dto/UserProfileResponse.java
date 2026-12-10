@@ -3,6 +3,8 @@ package com.pramod.user.dto;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.pramod.user.entities.UserEntity;
 
+import java.time.Instant;
+
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record UserProfileResponse(
         String id,
@@ -10,7 +12,7 @@ public record UserProfileResponse(
         String name,
         String bio,
         String profileImageUrl,
-        String accountCreatedAt,
+        Instant accountCreatedAt,
         String email // only in the owner's view
 ) {
 

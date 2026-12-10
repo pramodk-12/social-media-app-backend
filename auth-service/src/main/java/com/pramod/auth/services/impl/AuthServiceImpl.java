@@ -12,11 +12,13 @@ import com.pramod.common.events.UserCreatedEvent;
 import com.pramod.common.exception.ConflictException;
 import com.pramod.common.exception.UnauthorizedException;
 import com.pramod.common.security.JwtTokenUtil;
+import com.pramod.common.time.Timestamps;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 
-import java.time.Instant;
+import java.util.Locale;
 
 
 @Service
@@ -33,29 +35,38 @@ public class AuthServiceImpl implements AuthService {
 
     @Override
     public RegisterResponse register(RegisterRequestDto request) {
-        // Check-then-insert can still race under concurrency; Phase 2's unique indexes close that gap
-        if (userRepository.findByUsername(request.username()).isPresent()) {
+        String username = normalize(request.username());
+        String email = normalize(request.email());
+
+        // Fast path with a specific message. Not a guarantee: a concurrent request can
+        // register the same name between this check and the insert below.
+        if (userRepository.findByUsername(username).isPresent()) {
             throw new ConflictException("Username already taken");
         }
-
-        if (userRepository.findByEmail(request.email()).isPresent()) {
+        if (userRepository.findByEmail(email).isPresent()) {
             throw new ConflictException("Email already registered");
         }
 
         AuthUserEntity user = AuthUserEntity.builder()
-                .username(request.username())
-                .email(request.email())
+                .username(username)
+                .email(email)
                 .passwordHash(passwordEncoder.encode(request.password()))
-                .accountCreatedAt(Instant.now().toString())
+                .accountCreatedAt(Timestamps.now())
                 .accountStatus("ACTIVE")
                 .build();
-        userRepository.save(user);
+
+        try {
+            userRepository.insert(user);
+        } catch (DuplicateKeyException e) {
+            // The guarantee: the unique index rejected the loser of that race
+            throw new ConflictException("Username or email already registered");
+        }
 
         UserCreatedEvent event = new UserCreatedEvent(
                 user.getId(),
                 user.getUsername(),
                 user.getEmail(),
-                user.getAccountCreatedAt()
+                user.getAccountCreatedAt().toString()
         );
 
         kafkaProducer.sendUserCreatedEvent(event);
@@ -65,7 +76,7 @@ public class AuthServiceImpl implements AuthService {
 
     @Override
     public AuthResponse login(LoginRequestDto request) {
-        AuthUserEntity user = userRepository.findByUsername(request.username())
+        AuthUserEntity user = userRepository.findByUsername(normalize(request.username()))
                 .orElseThrow(() -> new UnauthorizedException(INVALID_CREDENTIALS));
         if (!passwordEncoder.matches(request.password(), user.getPasswordHash())) {
             throw new UnauthorizedException(INVALID_CREDENTIALS);
@@ -73,5 +84,10 @@ public class AuthServiceImpl implements AuthService {
 
         String token = jwtTokenUtil.generateToken(user.getUsername(), user.getId());
         return new AuthResponse(token, "Bearer", jwtTokenUtil.getExpirationTime() / 1000);
+    }
+
+    // Lowercase on the way in, so lookups and the unique indexes are effectively case-insensitive
+    private static String normalize(String value) {
+        return value.trim().toLowerCase(Locale.ROOT);
     }
 }

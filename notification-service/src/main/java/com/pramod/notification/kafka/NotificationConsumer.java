@@ -9,7 +9,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Service;
 
-import java.time.Instant;
+import com.pramod.common.time.Timestamps;
 
 
 @Service
@@ -26,7 +26,7 @@ public class NotificationConsumer {
         notification.setActorId(event.getFollowerId());
         notification.setMessage("started following you");
         notification.setRead(false);
-        notification.setCreatedAt(Instant.now().toString());
+        notification.setCreatedAt(Timestamps.now());
 
         notificationRepository.save(notification);
     }
@@ -41,7 +41,7 @@ public class NotificationConsumer {
         notification.setPostId(event.getPostId());
         notification.setMessage("liked your post");
         notification.setRead(false);
-        notification.setCreatedAt(Instant.now().toString());
+        notification.setCreatedAt(Timestamps.now());
 
         notificationRepository.save(notification);
     }
@@ -56,7 +56,7 @@ public class NotificationConsumer {
         notification.setPostId(event.getPostId());
         notification.setMessage("commented on your post");
         notification.setRead(false);
-        notification.setCreatedAt(Instant.now().toString());
+        notification.setCreatedAt(Timestamps.now());
 
         notificationRepository.save(notification);
     }

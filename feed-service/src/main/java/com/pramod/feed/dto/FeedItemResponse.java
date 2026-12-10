@@ -2,11 +2,13 @@ package com.pramod.feed.dto;
 
 import com.pramod.feed.entities.FeedEntity;
 
+import java.time.Instant;
+
 public record FeedItemResponse(
         String postId,
         String authorId,
         String caption,
-        String createdAt
+        Instant createdAt
 ) {
 
     public static FeedItemResponse from(FeedEntity item) {

@@ -2,6 +2,8 @@ package com.pramod.notification.dto;
 
 import com.pramod.notification.entities.NotificationEntity;
 
+import java.time.Instant;
+
 public record NotificationResponse(
         String id,
         String type,
@@ -9,7 +11,7 @@ public record NotificationResponse(
         String actorId,
         String postId,
         boolean read,
-        String createdAt
+        Instant createdAt
 ) {
 
     public static NotificationResponse from(NotificationEntity n) {

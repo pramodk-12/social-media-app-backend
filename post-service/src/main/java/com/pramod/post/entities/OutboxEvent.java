@@ -5,9 +5,15 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 import org.springframework.data.annotation.Id;
+import org.springframework.data.mongodb.core.index.CompoundIndex;
 import org.springframework.data.mongodb.core.mapping.Document;
 
+import java.time.Instant;
+
 @Document(collection = "outbox_events")
+// The publisher polls "oldest NEW events first" every few seconds; without this index each
+// poll scans every event ever written, and SENT ones are never deleted (yet: Phase 5)
+@CompoundIndex(name = "status_oldest_first", def = "{'status': 1, 'createdAt': 1}")
 @Data
 @Builder
 @NoArgsConstructor
@@ -29,5 +35,5 @@ public class OutboxEvent {
 
     private String status;        // NEW, SENT
 
-    private String createdAt;
+    private Instant createdAt;
 }

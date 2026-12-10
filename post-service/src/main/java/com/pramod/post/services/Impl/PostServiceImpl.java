@@ -5,6 +5,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pramod.common.events.PostCreatedEvent;
 import com.pramod.common.exception.ForbiddenException;
 import com.pramod.common.exception.ResourceNotFoundException;
+import com.pramod.common.pagination.CursorPage;
+import com.pramod.common.pagination.KeysetPagination;
+import com.pramod.common.time.Timestamps;
 import com.pramod.post.dto.CreatePostRequest;
 import com.pramod.post.dto.PostResponse;
 import com.pramod.post.entities.OutboxEvent;
@@ -14,11 +17,11 @@ import com.pramod.post.repositories.PostRepository;
 import com.pramod.post.services.PostService;
 import com.pramod.post.storage.ImageStorageService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.mongodb.core.MongoOperations;
+import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.time.Instant;
-import java.util.List;
 
 @Service
 @RequiredArgsConstructor
@@ -31,6 +34,7 @@ public class PostServiceImpl implements PostService {
     private final ObjectMapper objectMapper;
     private final ImageStorageService imageStorage;
     private final TransactionTemplate transactionTemplate;
+    private final MongoOperations mongo;
 
     /**
      * The image goes to disk; the post and its outbox event go to Mongo in one transaction.
@@ -58,14 +62,14 @@ public class PostServiceImpl implements PostService {
                 .userId(userId)
                 .caption(caption)
                 .imageKey(imageKey)
-                .createdAt(Instant.now().toString())
+                .createdAt(Timestamps.now())
                 .build());
 
         PostCreatedEvent postCreatedEvent = new PostCreatedEvent(
                 savedPost.getId(),
                 savedPost.getUserId(),
                 savedPost.getCaption(),
-                savedPost.getCreatedAt()
+                savedPost.getCreatedAt().toString() // events carry ISO-8601 strings
         );
 
         try {
@@ -76,7 +80,7 @@ public class PostServiceImpl implements PostService {
                     .payloadType(PostCreatedEvent.class.getName())
                     .payload(objectMapper.writeValueAsString(postCreatedEvent))
                     .status(OutboxEvent.STATUS_NEW)
-                    .createdAt(Instant.now().toString())
+                    .createdAt(Timestamps.now())
                     .build());
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("Failed to serialize post event", e);
@@ -86,10 +90,10 @@ public class PostServiceImpl implements PostService {
     }
 
     @Override
-    public List<PostResponse> getPostsByUser(String userId) {
-        return postRepository.findByUserId(userId).stream()
-                .map(this::toResponse)
-                .toList();
+    public CursorPage<PostResponse> getPostsByUser(String userId, String cursor, int limit) {
+        return KeysetPagination.newestFirst(mongo, PostEntity.class,
+                        Criteria.where("userId").is(userId), cursor, limit)
+                .map(this::toResponse);
     }
 
     @Override

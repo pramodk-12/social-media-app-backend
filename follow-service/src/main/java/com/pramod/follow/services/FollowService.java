@@ -1,10 +1,11 @@
 package com.pramod.follow.services;
 
-import java.util.List;
+import com.pramod.common.pagination.CursorPage;
+import com.pramod.follow.dto.FollowResponse;
 
 public interface FollowService {
-    public void follow(String followerId, String followingId);
-    public void unfollow(String followerId, String followingId);
-    public List<String> getFollowers(String userId);
-    public List<String> getFollowing(String userId);
+    void follow(String followerId, String followingId);
+    void unfollow(String followerId, String followingId);
+    CursorPage<FollowResponse> getFollowers(String userId, String cursor, int limit);
+    CursorPage<FollowResponse> getFollowing(String userId, String cursor, int limit);
 }

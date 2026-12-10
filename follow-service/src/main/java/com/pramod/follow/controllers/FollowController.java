@@ -1,12 +1,14 @@
 package com.pramod.follow.controllers;
 
+import com.pramod.common.pagination.CursorPage;
+import com.pramod.follow.dto.FollowResponse;
 import com.pramod.follow.services.FollowService;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
-
-import java.util.List;
 
 /** Follow and unfollow are idempotent: repeating either leaves the same state, so both return 204. */
 @RestController
@@ -29,12 +31,18 @@ public class FollowController {
     }
 
     @GetMapping("/followers/{userId}")
-    public List<String> getFollowers(@PathVariable String userId) {
-        return followService.getFollowers(userId);
+    public CursorPage<FollowResponse> getFollowers(
+            @PathVariable String userId,
+            @RequestParam(required = false) String cursor,
+            @RequestParam(defaultValue = "" + CursorPage.DEFAULT_LIMIT) @Min(1) @Max(CursorPage.MAX_LIMIT) int limit) {
+        return followService.getFollowers(userId, cursor, limit);
     }
 
     @GetMapping("/following/{userId}")
-    public List<String> getFollowing(@PathVariable String userId) {
-        return followService.getFollowing(userId);
+    public CursorPage<FollowResponse> getFollowing(
+            @PathVariable String userId,
+            @RequestParam(required = false) String cursor,
+            @RequestParam(defaultValue = "" + CursorPage.DEFAULT_LIMIT) @Min(1) @Max(CursorPage.MAX_LIMIT) int limit) {
+        return followService.getFollowing(userId, cursor, limit);
     }
 }

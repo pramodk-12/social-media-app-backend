@@ -7,5 +7,6 @@ import java.util.List;
 
 public interface OutboxRepository extends MongoRepository<OutboxEvent, String> {
 
-    List<OutboxEvent> findByStatus(String status);
+    // Bounded and ordered: a backlog is drained in batches, oldest first
+    List<OutboxEvent> findTop100ByStatusOrderByCreatedAtAsc(String status);
 }

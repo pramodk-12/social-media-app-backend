@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.mongodb.core.MongoOperations;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -38,13 +39,15 @@ class PostServiceImplTest {
     private ImageStorageService imageStorage;
     @Mock
     private TransactionTemplate transactionTemplate;
+    @Mock
+    private MongoOperations mongo;
 
     private PostServiceImpl postService;
 
     @BeforeEach
     void setUp() {
         postService = new PostServiceImpl(postRepository, outboxRepository, new ObjectMapper(),
-                imageStorage, transactionTemplate);
+                imageStorage, transactionTemplate, mongo);
     }
 
     private void runTransactionsInline() {
