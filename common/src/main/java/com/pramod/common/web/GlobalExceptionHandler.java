@@ -1,8 +1,11 @@
 package com.pramod.common.web;
 
 import com.pramod.common.exception.ApiException;
+import io.micrometer.tracing.Span;
+import io.micrometer.tracing.Tracer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -30,11 +33,20 @@ import java.util.List;
  * <p>
  * The parent class already maps Spring's own exceptions (malformed JSON, missing
  * headers, oversized uploads, unknown paths) to the right status.
+ * <p>
+ * Every problem carries the request's {@code traceId}: a user who reports an error can quote
+ * it, and that one id finds the whole request in Jaeger and every log line it wrote.
  */
 @RestControllerAdvice
 public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    private final ObjectProvider<Tracer> tracer;
+
+    public GlobalExceptionHandler(ObjectProvider<Tracer> tracer) {
+        this.tracer = tracer;
+    }
 
     public record FieldViolation(String field, String message) {
     }
@@ -104,7 +116,21 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         if (body instanceof ProblemDetail problem && problem.getInstance() == null) {
             problem.setInstance(URI.create(path(request)));
         }
+        if (body instanceof ProblemDetail problem) {
+            String traceId = currentTraceId();
+            if (traceId != null) {
+                problem.setProperty("traceId", traceId);
+            }
+        }
         return super.createResponseEntity(body, headers, statusCode, request);
+    }
+
+    private String currentTraceId() {
+        Tracer current = tracer.getIfAvailable();
+        Span span = current != null ? current.currentSpan() : null;
+        String traceId = span != null ? span.context().traceId() : null;
+        // The no-op tracer (tracing disabled) reports an empty id
+        return traceId == null || traceId.isEmpty() ? null : traceId;
     }
 
     private static String path(WebRequest request) {

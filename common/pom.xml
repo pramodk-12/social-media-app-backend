@@ -45,6 +45,27 @@
             <artifactId>spring-beans</artifactId>
         </dependency>
 
+        <!-- Observability: every service, gateway included, gets the same stack by depending on common.
+             Metrics in Prometheus format; traces through Micrometer Tracing to OpenTelemetry, exported as OTLP. -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-tracing-bridge-otel</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-exporter-otlp</artifactId>
+        </dependency>
+        <!-- For the trace-aware auto-configuration below; every service has it through actuator -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-actuator-autoconfigure</artifactId>
+            <scope>provided</scope>
+        </dependency>
+
         <!-- Servlet security filter: provided by each servlet service, kept off the reactive gateway's classpath -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

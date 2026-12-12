@@ -11,6 +11,7 @@ import com.pramod.testsupport.TestcontainersConfiguration;
 import org.bson.types.ObjectId;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.context.annotation.Import;
@@ -21,6 +22,9 @@ import org.springframework.http.HttpMethod;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.testcontainers.kafka.KafkaContainer;
 
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
@@ -30,7 +34,11 @@ import static org.awaitility.Awaitility.await;
 import static org.springframework.data.mongodb.core.query.Criteria.where;
 import static org.springframework.data.mongodb.core.query.Query.query;
 
-/** Fan-out on write, driven by real events through a real Kafka broker. */
+/**
+ * Fan-out on write, driven by real events through a real Kafka broker.
+ * Observability is switched on (Spring Boot turns it off in tests) to check traces and metrics too.
+ */
+@AutoConfigureObservability
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Import(TestcontainersConfiguration.class)
 class FeedFanOutIT {
@@ -74,12 +82,32 @@ class FeedFanOutIT {
         kafkaTemplate.send("post.created", poisonId, new PostCreatedEvent(poisonId, author, "poison", "not-a-date"));
         kafkaTemplate.send("post.created", goodId, new PostCreatedEvent(goodId, author, "good", Instant.now().toString()));
 
+        String originalTrace;
+        try (KafkaTopicReader topic = new KafkaTopicReader(kafka.getBootstrapServers(), "post.created")) {
+            originalTrace = traceIdOf(topic.await(r -> poisonId.equals(r.key()), 1, EVENTUALLY, Duration.ZERO).get(0));
+        }
         try (KafkaTopicReader dlq = new KafkaTopicReader(kafka.getBootstrapServers(), "post.created.dlq")) {
-            assertThat(dlq.await(r -> r.value().contains(poisonId), 1, EVENTUALLY, Duration.ZERO)).hasSize(1);
+            var deadLetters = dlq.await(r -> r.value().contains(poisonId), 1, EVENTUALLY, Duration.ZERO);
+            assertThat(deadLetters).hasSize(1);
+            // The dead letter belongs to the same trace as the event that failed, so it can be traced
+            // back to the request that produced it
+            assertThat(traceIdOf(deadLetters.get(0))).isEqualTo(originalTrace);
         }
         await().atMost(EVENTUALLY).until(() ->
                 mongo.exists(query(where("userId").is(fan).and("postId").is(goodId)), FeedEntity.class));
         assertThat(mongo.exists(query(where("postId").is(poisonId)), FeedEntity.class)).isFalse();
+
+        // What an alert fires on: nothing else about a dead letter is visible from outside
+        String metrics = http.getForObject("/actuator/prometheus", String.class);
+        assertThat(metrics).containsPattern("kafka_dlq_records_total\\{[^}]*topic=\"post.created\"[^}]*} [1-9]");
+        assertThat(metrics).contains("feed_fanout_size_feeds_count{");
+    }
+
+    /** The trace id inside a record's W3C traceparent header: 00-{trace id}-{span id}-{flags}. */
+    private static String traceIdOf(ConsumerRecord<String, String> record) {
+        var header = record.headers().lastHeader("traceparent");
+        assertThat(header).as("traceparent header on " + record.topic()).isNotNull();
+        return new String(header.value(), StandardCharsets.UTF_8).split("-")[1];
     }
 
     private java.util.List<String> followers(String author) {

@@ -1,0 +1,22 @@
+# Loaded when Grafana starts, so the dashboards work on a fresh `docker compose up`
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    jsonData:
+      # Exemplars are sample requests attached to latency buckets, each with its trace_id.
+      # This turns them into links: click a dot on a latency graph, open that request in Jaeger.
+      exemplarTraceIdDestinations:
+        - name: trace_id
+          datasourceUid: jaeger
+
+  - name: Jaeger
+    uid: jaeger
+    type: jaeger
+    access: proxy
+    url: http://jaeger:16686

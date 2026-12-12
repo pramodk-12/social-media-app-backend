@@ -12,11 +12,17 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
  */
 public final class HeaderAuthSecurity {
 
-    /** Paths every service serves without authentication: error dispatch, health checks and API docs. */
+    /**
+     * Paths every service serves without authentication: error dispatch, health checks, metrics
+     * and API docs. In containers the actuator paths answer only on the management port, which
+     * is never published, so Prometheus can scrape them while the outside world cannot.
+     */
     public static final String[] PUBLIC_PATHS = {
             "/error",
             "/actuator/health",
             "/actuator/health/**",
+            "/actuator/info",
+            "/actuator/prometheus",
             "/v3/api-docs/**",
             "/swagger-ui/**",
             "/swagger-ui.html"

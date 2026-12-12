@@ -9,6 +9,7 @@ import org.springframework.data.mongodb.core.index.CompoundIndex;
 import org.springframework.data.mongodb.core.mapping.Document;
 
 import java.time.Instant;
+import java.util.Map;
 
 @Document(collection = "outbox_events")
 // The publisher polls "oldest NEW events first" every few seconds; without this index each
@@ -34,6 +35,10 @@ public class OutboxEvent {
     private String payload;       // JSON
 
     private String status;        // NEW, SENT
+
+    // W3C trace headers (traceparent) of the request that wrote the event. The publisher continues
+    // this trace, so one trace runs from the HTTP request through Kafka to every consumer.
+    private Map<String, String> traceContext;
 
     private Instant createdAt;
 }

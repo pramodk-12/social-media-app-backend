@@ -9,7 +9,8 @@ import com.pramod.feed.entities.FollowCache;
 import com.pramod.feed.repositories.FeedRepository;
 import com.pramod.feed.repositories.FollowCacheRepository;
 import com.pramod.feed.services.FeedService;
-import lombok.RequiredArgsConstructor;
+import io.micrometer.core.instrument.DistributionSummary;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.data.mongodb.core.MongoOperations;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.stereotype.Service;
@@ -19,11 +20,28 @@ import java.util.Collections;
 import java.util.List;
 
 @Service
-@RequiredArgsConstructor
 public class FeedServiceImpl implements FeedService {
     private final FeedRepository feedRepository;
     private final FollowCacheRepository followCacheRepository;
     private final MongoOperations mongo;
+
+    // Feed rows written per post. Fan-out on write costs O(followers): this shows how skewed that is,
+    // and is the number that decides when large accounts need fan-out on read instead (Phase 8)
+    private final DistributionSummary fanOutSize;
+
+    public FeedServiceImpl(FeedRepository feedRepository,
+                           FollowCacheRepository followCacheRepository,
+                           MongoOperations mongo,
+                           MeterRegistry meterRegistry) {
+        this.feedRepository = feedRepository;
+        this.followCacheRepository = followCacheRepository;
+        this.mongo = mongo;
+        this.fanOutSize = DistributionSummary.builder("feed.fanout.size")
+                .description("Followers a new post was copied to")
+                .baseUnit("feeds")
+                .publishPercentileHistogram()
+                .register(meterRegistry);
+    }
 
     @Override
     public void processPost(PostCreatedEvent event) {
@@ -52,6 +70,7 @@ public class FeedServiceImpl implements FeedService {
 
         // 3. Batch insert
         feedRepository.saveAll(feeds);
+        fanOutSize.record(feeds.size());
     }
 
     @Override

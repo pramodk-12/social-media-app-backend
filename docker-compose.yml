@@ -2,7 +2,13 @@
 # Only infrastructure, to run services from an IDE:   docker compose up -d --wait mongo kafka redis
 #
 # Needs JWT_SECRET in .env (see .env.example). Host ports are overridable there too
-# (MONGO_PORT, KAFKA_PORT, REDIS_PORT, GATEWAY_PORT) when something else already uses them.
+# (MONGO_PORT, KAFKA_PORT, REDIS_PORT, GATEWAY_PORT, GRAFANA_PORT, JAEGER_PORT, PROMETHEUS_PORT)
+# when something else already uses them.
+#
+# Observability (bound to localhost only):
+#   Grafana    http://localhost:3000    dashboards; links from slow requests to their traces
+#   Jaeger     http://localhost:16686   traces: one request across gateway, services and Kafka
+#   Prometheus http://localhost:9090    metrics and alert rules (/alerts)
 # No container_name anywhere: Compose prefixes names with the project, so this stack can run
 # beside other projects' containers.
 
@@ -17,8 +23,8 @@ x-spring-service: &spring-service
     kafka:
       condition: service_healthy
   healthcheck:
-    # Healthy = the app started AND its MongoDB health indicator is UP
-    test: ["CMD-SHELL", "wget -qO- http://localhost:$${SERVER_PORT}/actuator/health | grep -q UP"]
+    # Healthy = ready for traffic: the app started AND its database answers
+    test: ["CMD-SHELL", "wget -qO- http://localhost:$${MANAGEMENT_SERVER_PORT}/actuator/health/readiness | grep -q UP"]
     interval: 10s
     timeout: 5s
     retries: 12
@@ -26,6 +32,15 @@ x-spring-service: &spring-service
 
 x-kafka-env: &kafka-env
   SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+
+x-observability-env: &observability-env
+  # Actuator (health, metrics) on its own port, never published: only Prometheus and the
+  # health check reach it
+  MANAGEMENT_SERVER_PORT: 9000
+  MANAGEMENT_OTLP_TRACING_ENDPOINT: http://jaeger:4318/v1/traces
+  # One JSON object per log line (Elastic Common Schema), traceId and spanId included,
+  # so a log pipeline can index them and jump from a log line to its trace
+  LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
 
 services:
 
@@ -93,7 +108,7 @@ services:
     build: { context: ., args: { SERVICE: auth-service } }
     image: social-media/auth-service:local
     environment:
-      <<: *kafka-env
+      <<: [*kafka-env, *observability-env]
       SERVER_PORT: 8081
       SPRING_DATA_MONGODB_URI: mongodb://mongo:27017/authdb?directConnection=true
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env (see .env.example)}
@@ -103,7 +118,7 @@ services:
     build: { context: ., args: { SERVICE: user-service } }
     image: social-media/user-service:local
     environment:
-      <<: *kafka-env
+      <<: [*kafka-env, *observability-env]
       SERVER_PORT: 8082
       SPRING_DATA_MONGODB_URI: mongodb://mongo:27017/userdb?directConnection=true
 
@@ -112,7 +127,7 @@ services:
     build: { context: ., args: { SERVICE: post-service } }
     image: social-media/post-service:local
     environment:
-      <<: *kafka-env
+      <<: [*kafka-env, *observability-env]
       SERVER_PORT: 8083
       SPRING_DATA_MONGODB_URI: mongodb://mongo:27017/postdb?directConnection=true
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8080}
@@ -124,7 +139,7 @@ services:
     build: { context: ., args: { SERVICE: follow-service } }
     image: social-media/follow-service:local
     environment:
-      <<: *kafka-env
+      <<: [*kafka-env, *observability-env]
       SERVER_PORT: 8084
       SPRING_DATA_MONGODB_URI: mongodb://mongo:27017/followdb?directConnection=true
 
@@ -133,7 +148,7 @@ services:
     build: { context: ., args: { SERVICE: notification-service } }
     image: social-media/notification-service:local
     environment:
-      <<: *kafka-env
+      <<: [*kafka-env, *observability-env]
       SERVER_PORT: 8085
       SPRING_DATA_MONGODB_URI: mongodb://mongo:27017/notificationdb?directConnection=true
 
@@ -142,7 +157,7 @@ services:
     build: { context: ., args: { SERVICE: feed-service } }
     image: social-media/feed-service:local
     environment:
-      <<: *kafka-env
+      <<: [*kafka-env, *observability-env]
       SERVER_PORT: 8086
       SPRING_DATA_MONGODB_URI: mongodb://mongo:27017/feeddb?directConnection=true
 
@@ -154,6 +169,7 @@ services:
     ports:
       - "${GATEWAY_PORT:-8080}:8080"
     environment:
+      <<: *observability-env
       SERVER_PORT: 8080
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env (see .env.example)}
       SPRING_DATA_REDIS_HOST: redis
@@ -173,6 +189,66 @@ services:
       notification-service: { condition: service_healthy }
       feed-service: { condition: service_healthy }
 
+  # ---------- observability ----------
+
+  # Receives spans over OTLP (4318, internal only) and shows traces at http://localhost:16686.
+  # In-memory storage: traces disappear when the container stops.
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    ports:
+      - "127.0.0.1:${JAEGER_PORT:-16686}:16686"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:16686/ > /dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      # Keeps exemplars: sample requests with their trace ids, linked from Grafana to Jaeger
+      - --enable-feature=exemplar-storage
+      - --storage.tsdb.retention.time=7d
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./observability/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:9090/-/ready > /dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Datasources and the dashboard are provisioned from files. Anonymous admin for local use only:
+  # the port is bound to 127.0.0.1, so nothing else on the network can reach it.
+  grafana:
+    image: grafana/grafana:13.3.3
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/social-media-overview.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      prometheus: { condition: service_healthy }
+      jaeger: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/api/health | grep -q ok"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
 volumes:
   mongo-data:
   post-images:
+  prometheus-data:
+  grafana-data:

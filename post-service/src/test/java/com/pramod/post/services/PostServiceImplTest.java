@@ -7,6 +7,7 @@ import com.pramod.post.dto.CreatePostRequest;
 import com.pramod.post.dto.PostResponse;
 import com.pramod.post.entities.OutboxEvent;
 import com.pramod.post.entities.PostEntity;
+import com.pramod.post.observability.TraceContexts;
 import com.pramod.post.repositories.OutboxRepository;
 import com.pramod.post.repositories.PostRepository;
 import com.pramod.post.services.Impl.PostServiceImpl;
@@ -41,13 +42,15 @@ class PostServiceImplTest {
     private TransactionTemplate transactionTemplate;
     @Mock
     private MongoOperations mongo;
+    @Mock
+    private TraceContexts traceContexts;
 
     private PostServiceImpl postService;
 
     @BeforeEach
     void setUp() {
         postService = new PostServiceImpl(postRepository, outboxRepository, new ObjectMapper(),
-                imageStorage, transactionTemplate, mongo);
+                imageStorage, transactionTemplate, mongo, traceContexts);
     }
 
     private void runTransactionsInline() {

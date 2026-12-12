@@ -11,3 +11,4 @@ uploads
 Dockerfile
 docker-compose.yml
 scripts
+observability

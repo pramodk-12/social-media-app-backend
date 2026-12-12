@@ -2,6 +2,7 @@ package com.pramod.gateway.web;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.pramod.gateway.observability.TraceIds;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -15,7 +16,7 @@ import java.net.URI;
 
 /**
  * Writes RFC 9457 problem responses from gateway filters, so errors raised at the edge
- * look the same as errors from the services behind it.
+ * look the same as errors from the services behind it, traceId included.
  */
 @Component
 @RequiredArgsConstructor
@@ -26,6 +27,7 @@ public class ProblemResponseWriter {
     public static ProblemDetail problem(ServerWebExchange exchange, HttpStatus status, String detail) {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, detail);
         problem.setInstance(URI.create(exchange.getRequest().getPath().value()));
+        TraceIds.of(exchange).ifPresent(traceId -> problem.setProperty("traceId", traceId));
         return problem;
     }
 

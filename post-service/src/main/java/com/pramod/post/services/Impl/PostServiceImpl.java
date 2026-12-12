@@ -12,6 +12,7 @@ import com.pramod.post.dto.CreatePostRequest;
 import com.pramod.post.dto.PostResponse;
 import com.pramod.post.entities.OutboxEvent;
 import com.pramod.post.entities.PostEntity;
+import com.pramod.post.observability.TraceContexts;
 import com.pramod.post.repositories.OutboxRepository;
 import com.pramod.post.repositories.PostRepository;
 import com.pramod.post.services.PostService;
@@ -35,6 +36,7 @@ public class PostServiceImpl implements PostService {
     private final ImageStorageService imageStorage;
     private final TransactionTemplate transactionTemplate;
     private final MongoOperations mongo;
+    private final TraceContexts traceContexts;
 
     /**
      * The image goes to disk; the post and its outbox event go to Mongo in one transaction.
@@ -81,6 +83,7 @@ public class PostServiceImpl implements PostService {
                     .payload(objectMapper.writeValueAsString(postCreatedEvent))
                     .status(OutboxEvent.STATUS_NEW)
                     .createdAt(Timestamps.now())
+                    .traceContext(traceContexts.current())
                     .build());
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("Failed to serialize post event", e);

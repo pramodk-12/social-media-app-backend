@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 # Smoke test for the running stack (docker compose up -d --wait), through the gateway only.
-# One user journey across every service: register, login, profile, follow, post, feed, notifications.
+# One user journey across every service: register, login, profile, follow, post, feed, notifications;
+# then checks that the request was traced end to end and that metrics and dashboards are live.
 # Usage: scripts/smoke-test.sh [gateway-url]     (default http://localhost:8080)
+# Observability URLs default to the compose ports: PROMETHEUS_URL, JAEGER_URL, GRAFANA_URL
 set -uo pipefail
 
 G="${1:-http://localhost:8080}"
+PROM="${PROMETHEUS_URL:-http://localhost:9090}"
+JAEGER="${JAEGER_URL:-http://localhost:16686}"
+GRAFANA="${GRAFANA_URL:-http://localhost:3000}"
 PY="$(command -v python3 || command -v python)"
 PASS=0; FAIL=0
 S="$(date +%s)$RANDOM"
@@ -36,6 +41,7 @@ TA=$(login "$A"); TB=$(login "$B")
 check "login returns tokens" yes "$([ -n "$TA" ] && [ -n "$TB" ] && echo yes)"
 
 call "$G/api/users/me"; check "no token -> 401" 401 "$STATUS"
+check "gateway error carries a traceId" yes "$([ -n "$(json "d.get('traceId', '')")" ] && echo yes)"
 
 profile_ready() { call "$G/api/users/me" -H "Authorization: Bearer $1"; [ "$STATUS" = 200 ]; }
 eventually 30 profile_ready "$TA"; check "user-service projected alice's profile (user.created)" 200 "$STATUS"
@@ -48,8 +54,11 @@ sleep 3 # let feed-service record the follower before alice posts
 
 printf '\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR' > "$TMP/photo.png"
 IMG="$TMP/photo.png"; command -v cygpath > /dev/null && IMG="$(cygpath -w "$IMG")"
-call -X POST "$G/api/posts" -H "Authorization: Bearer $TA" -F "image=@$IMG;type=image/png" --form-string "caption=smoke $S"
+call -X POST "$G/api/posts" -H "Authorization: Bearer $TA" -F "image=@$IMG;type=image/png" --form-string "caption=smoke $S" \
+  -D "$TMP/post-headers"
 check "alice creates a post -> 201" 201 "$STATUS"
+TRACE_ID=$(tr -d '\r' < "$TMP/post-headers" | awk -F': ' 'tolower($1) == "x-trace-id" { print $2 }')
+check "gateway returns the request's X-Trace-Id" yes "$([ ${#TRACE_ID} -eq 32 ] && echo yes)"
 POST_ID=$(json "d['id']"); IMAGE_URL=$(json "d['imageUrl']")
 check "image is served through the gateway" 200 "$(curl -s -o /dev/null -w '%{http_code}' "$IMAGE_URL")"
 
@@ -62,6 +71,32 @@ eventually 30 notified; check "alice got a follow notification (follow.created)"
 for svc in auth-service user-service post-service follow-service notification-service feed-service; do
   call "$G/aggregate/$svc/v3/api-docs"; check "OpenAPI spec for $svc via gateway" 200 "$STATUS"
 done
+
+# ---------- observability ----------
+
+call "$G/api/posts/000000000000000000000000" -H "Authorization: Bearer $TA"
+check "service error (404) carries a traceId" yes "$([ "$STATUS" = 404 ] && [ -n "$(json "d.get('traceId', '')")" ] && echo yes)"
+check "metrics are not reachable through the public gateway port" 404 "$(curl -s -o /dev/null -w '%{http_code}' "$G/actuator/prometheus")"
+
+# One trace from the HTTP request, through the outbox and Kafka, into the feed-service consumer
+trace_services() { call "$JAEGER/api/traces/$TRACE_ID"; [ "$STATUS" = 200 ] || return 1
+  json "' '.join(sorted({p['serviceName'] for t in d['data'] for p in t['processes'].values()}))"; }
+traced() { local s; s=$(trace_services) && [[ " $s " == *" api-gateway "* && " $s " == *" post-service "* && " $s " == *" feed-service "* ]]; }
+eventually 60 traced
+check "Jaeger trace spans gateway -> post-service -> Kafka -> feed-service" yes "$(traced && echo yes)"
+
+prom() { call -G "$PROM/api/v1/query" --data-urlencode "query=$1"; json "d['data']['result'][0]['value'][1] if d['data']['result'] else ''"; }
+all_up() { [ "$(prom 'sum(up{job="spring-services"})')" = 7 ]; }
+eventually 45 all_up; check "Prometheus scrapes all 7 services" 7 "$(prom 'sum(up{job="spring-services"})')"
+lag_seen() { [ -n "$(prom 'sum(outbox_publish_lag_seconds_count) > 0')" ]; }
+eventually 45 lag_seen; check "outbox publish lag is recorded in Prometheus" yes "$(lag_seen && echo yes)"
+exemplars() { call -G "$PROM/api/v1/query_exemplars" --data-urlencode 'query=http_server_requests_seconds_bucket' \
+  --data-urlencode "start=$(( $(date +%s) - 900 ))" --data-urlencode "end=$(date +%s)"
+  [ "$(json "sum(1 for s in d['data'] for e in s['exemplars'] if e['labels'].get('trace_id'))")" -gt 0 ]; }
+eventually 45 exemplars; check "latency buckets carry trace-id exemplars (Grafana -> Jaeger links)" yes "$(exemplars && echo yes)"
+
+call "$GRAFANA/api/dashboards/uid/social-media-overview"; check "Grafana dashboard is provisioned" 200 "$STATUS"
+call "$GRAFANA/api/datasources/uid/prometheus/health"; check "Grafana reaches Prometheus" OK "$(json "d.get('status', '')")"
 
 echo; echo "Smoke test: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

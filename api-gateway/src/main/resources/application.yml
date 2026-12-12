@@ -5,15 +5,24 @@ spring:
   application:
     name: api-gateway
 
-  # Secrets come from the environment, or a gitignored .env in the module or repo root
+  # Shared actuator, metrics and tracing settings (common/src/main/resources/observability.properties);
+  # secrets come from the environment, or a gitignored .env in the module or repo root
   config:
-    import: "optional:file:.env[.properties],optional:file:../.env[.properties]"
+    import: "classpath:observability.properties,optional:file:.env[.properties],optional:file:../.env[.properties]"
+
+  # Reactive code hops threads; this carries the trace context across them, so log lines
+  # written anywhere in a request's pipeline still carry its traceId
+  reactor:
+    context-propagation: auto
 
   codec:
     max-in-memory-size: 10MB
 
   cloud:
     gateway:
+      # spring_cloud_gateway_requests_seconds: latency and status per route, as clients see it
+      metrics:
+        enabled: true
       # Each service's base URL comes from *_SERVICE_URL (set by docker-compose); defaults suit a laptop
       routes:
         - id: auth-service
@@ -97,6 +106,22 @@ spring:
             - Path=/aggregate/feed-service/v3/api-docs
           filters:
             - SetPath=/v3/api-docs
+
+management:
+  # The gateway is the one public service, so its actuator gets its own port, which is never
+  # published: /actuator/prometheus on port 8080 would show anyone the system's internals
+  server:
+    port: ${MANAGEMENT_SERVER_PORT:8090}
+  endpoint:
+    health:
+      group:
+        readiness:
+          include: readinessState,redis
+  metrics:
+    distribution:
+      percentiles-histogram:
+        # Buckets for per-route p95/p99 on the dashboard
+        "[spring.cloud.gateway.requests]": true
 
 springdoc:
   swagger-ui:

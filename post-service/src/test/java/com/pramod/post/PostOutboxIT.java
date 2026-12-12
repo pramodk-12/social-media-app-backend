@@ -10,6 +10,7 @@ import com.pramod.testsupport.TestcontainersConfiguration;
 import org.bson.Document;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.context.annotation.Import;
@@ -33,9 +34,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -48,7 +52,11 @@ import static org.springframework.data.mongodb.core.query.Query.query;
 /**
  * The transactional outbox against a real MongoDB replica set (multi-document transactions)
  * and a real Kafka broker.
+ * <p>
+ * Spring Boot switches tracing and metrics export off in tests; {@code @AutoConfigureObservability}
+ * turns them back on, so trace propagation and the Prometheus endpoint can be checked too.
  */
+@AutoConfigureObservability
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = "post.upload.dir=target/it-uploads")
 @Import(TestcontainersConfiguration.class)
@@ -84,6 +92,62 @@ class PostOutboxIT {
         await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
                 assertThat(mongo.findOne(query(where("aggregateId").is(postId)), OutboxEvent.class).getStatus())
                         .isEqualTo(OutboxEvent.STATUS_SENT));
+    }
+
+    @Test
+    void requestTrace_survivesTheOutbox_andTravelsInTheKafkaRecordHeaders() {
+        String author = unique("tracer");
+        // As if the gateway had started this trace: the service must continue it, not start its own
+        String traceId = randomHex(16);
+        HttpHeaders headers = identity(author);
+        headers.set("traceparent", "00-" + traceId + "-" + randomHex(8) + "-01");
+
+        ResponseEntity<JsonNode> created = createPost(headers, "traced");
+        assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        String postId = created.getBody().get("id").asText();
+
+        // Stored with the row inside the request...
+        OutboxEvent row = mongo.findOne(query(where("aggregateId").is(postId)), OutboxEvent.class);
+        assertThat(row.getTraceContext()).containsKey("traceparent");
+        assertThat(row.getTraceContext().get("traceparent")).contains(traceId);
+
+        // ...and continued by the scheduled publisher, seconds later on another thread, so the
+        // record consumers receive belongs to the same trace as the HTTP request
+        try (KafkaTopicReader reader = new KafkaTopicReader(kafka.getBootstrapServers(), "post.created")) {
+            var events = reader.await(r -> postId.equals(r.key()), 1, Duration.ofSeconds(30), Duration.ofSeconds(1));
+            assertThat(events).hasSize(1);
+            var header = events.get(0).headers().lastHeader("traceparent");
+            assertThat(header).as("traceparent header on the Kafka record").isNotNull();
+            assertThat(new String(header.value(), StandardCharsets.UTF_8)).contains(traceId);
+        }
+    }
+
+    @Test
+    void errorResponses_carryTheTraceId() {
+        String traceId = randomHex(16);
+        HttpHeaders headers = identity(unique("reader"));
+        headers.set("traceparent", "00-" + traceId + "-" + randomHex(8) + "-01");
+
+        ResponseEntity<JsonNode> missing = http.exchange("/api/posts/" + new org.bson.types.ObjectId(),
+                HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class);
+
+        assertThat(missing.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(missing.getBody().get("traceId").asText()).isEqualTo(traceId);
+    }
+
+    @Test
+    void prometheusEndpoint_exposesTheOutboxMetrics() {
+        String author = unique("metrics");
+        createPost(author, "counted");
+
+        await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
+            String metrics = http.getForObject("/actuator/prometheus", String.class);
+            assertThat(metrics)
+                    .contains("outbox_events_pending{")
+                    .contains("outbox_publish_lag_seconds_count{")
+                    .contains("http_server_requests_seconds_bucket{")
+                    .contains("application=\"post-service\"");
+        });
     }
 
     @Test
@@ -137,7 +201,10 @@ class PostOutboxIT {
     }
 
     private ResponseEntity<JsonNode> createPost(String author, String caption) {
-        HttpHeaders headers = identity(author);
+        return createPost(identity(author), caption);
+    }
+
+    private ResponseEntity<JsonNode> createPost(HttpHeaders headers, String caption) {
         headers.setContentType(MediaType.MULTIPART_FORM_DATA);
         MultiValueMap<String, Object> form = new LinkedMultiValueMap<>();
         form.add("image", new ByteArrayResource(PNG) {
@@ -165,6 +232,12 @@ class PostOutboxIT {
         try (Stream<Path> files = Files.list(UPLOADS)) {
             return files.count();
         }
+    }
+
+    private static String randomHex(int bytes) {
+        byte[] random = new byte[bytes];
+        ThreadLocalRandom.current().nextBytes(random);
+        return HexFormat.of().formatHex(random);
     }
 
     private static String unique(String prefix) {

@@ -6,6 +6,7 @@ import io.swagger.v3.oas.models.info.Info;
 import io.swagger.v3.oas.models.security.SecurityRequirement;
 import io.swagger.v3.oas.models.security.SecurityScheme;
 import io.swagger.v3.oas.models.servers.Server;
+import io.micrometer.observation.ObservationPredicate;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -14,6 +15,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplicat
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.server.observation.ServerRequestObservationContext;
 
 import java.util.List;
 
@@ -29,6 +31,19 @@ import java.util.List;
 public class CommonWebAutoConfiguration {
 
     static final String BEARER_SCHEME = "bearerAuth";
+
+    /**
+     * Health checks and Prometheus scrapes hit every service every few seconds. Traced, they would
+     * bury real requests in Jaeger under thousands of one-span traces, so they are not observed.
+     * Spring Security's own observations are left out too: four spans per request (filter chain
+     * before and after, authorization, secured request) that also fire for those health checks.
+     */
+    @Bean
+    ObservationPredicate skipActuatorAndSecurityObservations() {
+        return (name, context) -> !name.startsWith("spring.security.")
+                && !(context instanceof ServerRequestObservationContext request
+                && request.getCarrier().getRequestURI().startsWith("/actuator"));
+    }
 
     // Nested so the condition is checked before any OpenAPI class is loaded
     @Configuration(proxyBeanMethods = false)
