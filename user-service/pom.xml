@@ -13,6 +13,11 @@
     <artifactId>user-service</artifactId>
 
     <dependencies>
+        <!-- /actuator/health: container health checks (Docker Compose, Kubernetes probes) -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
         <!-- OpenAPI spec at /v3/api-docs, Swagger UI at /swagger-ui.html -->
         <dependency>
             <groupId>org.springdoc</groupId>

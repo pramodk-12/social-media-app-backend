@@ -1,0 +1,13 @@
+# Keep the build context small and free of secrets and local state
+.git
+.github
+.idea
+**/*.iml
+**/target
+**/uploads
+uploads
+.env
+*.log
+Dockerfile
+docker-compose.yml
+scripts

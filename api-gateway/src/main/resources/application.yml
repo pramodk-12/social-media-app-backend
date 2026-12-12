@@ -14,9 +14,10 @@ spring:
 
   cloud:
     gateway:
+      # Each service's base URL comes from *_SERVICE_URL (set by docker-compose); defaults suit a laptop
       routes:
         - id: auth-service
-          uri: http://localhost:8081
+          uri: ${AUTH_SERVICE_URL:http://localhost:8081}
           predicates:
             - Path=/auth/**
           filters:
@@ -26,12 +27,12 @@ spring:
                 fallbackUri: forward:/fallback/auth
 
         - id: user-service
-          uri: http://localhost:8082
+          uri: ${USER_SERVICE_URL:http://localhost:8082}
           predicates:
             - Path=/api/users/**
 
         - id: post-service
-          uri: http://localhost:8083
+          uri: ${POST_SERVICE_URL:http://localhost:8083}
           predicates:
             - Path=/api/posts/**
           filters:
@@ -42,56 +43,56 @@ spring:
 
         # Public: image URLs point at the gateway, so services never need to be exposed directly
         - id: post-images
-          uri: http://localhost:8083
+          uri: ${POST_SERVICE_URL:http://localhost:8083}
           predicates:
             - Path=/images/**
 
         - id: follow-service
-          uri: http://localhost:8084
+          uri: ${FOLLOW_SERVICE_URL:http://localhost:8084}
           predicates:
             - Path=/api/follow/**
         - id: notification-service
-          uri: http://localhost:8085
+          uri: ${NOTIFICATION_SERVICE_URL:http://localhost:8085}
           predicates:
             - Path=/api/notifications/**
         - id: feed-service
-          uri: http://localhost:8086
+          uri: ${FEED_SERVICE_URL:http://localhost:8086}
           predicates:
             - Path=/api/feed/**
 
         # Each service's OpenAPI spec, proxied for the aggregated Swagger UI below
         - id: auth-service-docs
-          uri: http://localhost:8081
+          uri: ${AUTH_SERVICE_URL:http://localhost:8081}
           predicates:
             - Path=/aggregate/auth-service/v3/api-docs
           filters:
             - SetPath=/v3/api-docs
         - id: user-service-docs
-          uri: http://localhost:8082
+          uri: ${USER_SERVICE_URL:http://localhost:8082}
           predicates:
             - Path=/aggregate/user-service/v3/api-docs
           filters:
             - SetPath=/v3/api-docs
         - id: post-service-docs
-          uri: http://localhost:8083
+          uri: ${POST_SERVICE_URL:http://localhost:8083}
           predicates:
             - Path=/aggregate/post-service/v3/api-docs
           filters:
             - SetPath=/v3/api-docs
         - id: follow-service-docs
-          uri: http://localhost:8084
+          uri: ${FOLLOW_SERVICE_URL:http://localhost:8084}
           predicates:
             - Path=/aggregate/follow-service/v3/api-docs
           filters:
             - SetPath=/v3/api-docs
         - id: notification-service-docs
-          uri: http://localhost:8085
+          uri: ${NOTIFICATION_SERVICE_URL:http://localhost:8085}
           predicates:
             - Path=/aggregate/notification-service/v3/api-docs
           filters:
             - SetPath=/v3/api-docs
         - id: feed-service-docs
-          uri: http://localhost:8086
+          uri: ${FEED_SERVICE_URL:http://localhost:8086}
           predicates:
             - Path=/aggregate/feed-service/v3/api-docs
           filters:

@@ -1,53 +1,178 @@
+# The whole system with one command:   docker compose up -d --build --wait
+# Only infrastructure, to run services from an IDE:   docker compose up -d --wait mongo kafka redis
+#
+# Needs JWT_SECRET in .env (see .env.example). Host ports are overridable there too
+# (MONGO_PORT, KAFKA_PORT, REDIS_PORT, GATEWAY_PORT) when something else already uses them.
+# No container_name anywhere: Compose prefixes names with the project, so this stack can run
+# beside other projects' containers.
+
+name: social-media
+
+# Shared by every Spring service
+x-spring-service: &spring-service
+  restart: unless-stopped
+  depends_on:
+    mongo:
+      condition: service_healthy
+    kafka:
+      condition: service_healthy
+  healthcheck:
+    # Healthy = the app started AND its MongoDB health indicator is UP
+    test: ["CMD-SHELL", "wget -qO- http://localhost:$${SERVER_PORT}/actuator/health | grep -q UP"]
+    interval: 10s
+    timeout: 5s
+    retries: 12
+    start_period: 60s
+
+x-kafka-env: &kafka-env
+  SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
 
 services:
-  zookeeper:
-    image: confluentinc/cp-zookeeper:7.6.0
-    container_name: zookeeper
-    environment:
-      ZOOKEEPER_CLIENT_PORT: 2181
-      ZOOKEEPER_TICK_TIME: 2000
-    ports:
-      - "2181:2181"
 
-  redis:
-    image: redis:alpine
-    restart: always
-    ports:
-      - "6379:6379"
+  # ---------- infrastructure ----------
 
-  kafka:
-    image: confluentinc/cp-kafka:7.6.0
-    container_name: kafka
-    depends_on:
-      - zookeeper
-    ports:
-      - "9092:9092"
-    environment:
-      KAFKA_BROKER_ID: 1
-      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
-      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
-      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
-      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
-      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
-      # Single broker: must be 1, otherwise acks=all producers are rejected
-      KAFKA_MIN_INSYNC_REPLICAS: 1
-
-  # Single-node replica set: required for multi-document transactions (post-service outbox)
+  # Single-node replica set: post-service needs one for multi-document transactions (the outbox)
   mongo:
-    image: mongo:7.0
-    container_name: mongo
-    command: ["--replSet", "rs0", "--bind_ip_all", "--port", "27017"]
+    image: mongo:8.0
+    command: ["--replSet", "rs0", "--bind_ip_all"]
     ports:
-      - "27017:27017"
+      - "${MONGO_PORT:-27017}:27017"
     volumes:
       - mongo-data:/data/db
     healthcheck:
-      # Initiates the replica set on first start; member host is localhost so apps on the host can reach it
-      test: echo "try { rs.status() } catch (err) { rs.initiate({_id:'rs0',members:[{_id:0,host:'localhost:27017'}]}) }" | mongosh --port 27017 --quiet
+      # First run: initiates the replica set. Later runs: reports whether it has a primary.
+      test: >
+        mongosh --quiet --eval "try { rs.status().ok } catch (e) { rs.initiate({_id: 'rs0', members: [{_id: 0, host: 'mongo:27017'}]}).ok }"
       interval: 5s
-      timeout: 30s
+      timeout: 20s
       retries: 30
+      start_period: 10s
+
+  # KRaft mode: Kafka keeps its own metadata in a Raft quorum, so there is no ZooKeeper to run
+  kafka:
+    image: apache/kafka:4.2.2
+    ports:
+      - "${KAFKA_PORT:-9092}:9092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      # Two client listeners: containers reach kafka:29092, tools on the host reach localhost:9092
+      KAFKA_LISTENERS: INTERNAL://:29092,EXTERNAL://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,EXTERNAL://localhost:${KAFKA_PORT:-9092}
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      # One broker: internal topics cannot have more than one replica
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    # No volume: topics are disposable in development and are recreated on first use
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:29092 > /dev/null 2>&1"]
+      interval: 5s
+      timeout: 15s
+      retries: 30
+      start_period: 15s
+
+  redis:
+    image: redis:8.2-alpine
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # ---------- services (not published on the host: everything goes through the gateway) ----------
+
+  auth-service:
+    <<: *spring-service
+    build: { context: ., args: { SERVICE: auth-service } }
+    image: social-media/auth-service:local
+    environment:
+      <<: *kafka-env
+      SERVER_PORT: 8081
+      SPRING_DATA_MONGODB_URI: mongodb://mongo:27017/authdb?directConnection=true
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env (see .env.example)}
+
+  user-service:
+    <<: *spring-service
+    build: { context: ., args: { SERVICE: user-service } }
+    image: social-media/user-service:local
+    environment:
+      <<: *kafka-env
+      SERVER_PORT: 8082
+      SPRING_DATA_MONGODB_URI: mongodb://mongo:27017/userdb?directConnection=true
+
+  post-service:
+    <<: *spring-service
+    build: { context: ., args: { SERVICE: post-service } }
+    image: social-media/post-service:local
+    environment:
+      <<: *kafka-env
+      SERVER_PORT: 8083
+      SPRING_DATA_MONGODB_URI: mongodb://mongo:27017/postdb?directConnection=true
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8080}
+    volumes:
+      - post-images:/app/uploads
+
+  follow-service:
+    <<: *spring-service
+    build: { context: ., args: { SERVICE: follow-service } }
+    image: social-media/follow-service:local
+    environment:
+      <<: *kafka-env
+      SERVER_PORT: 8084
+      SPRING_DATA_MONGODB_URI: mongodb://mongo:27017/followdb?directConnection=true
+
+  notification-service:
+    <<: *spring-service
+    build: { context: ., args: { SERVICE: notification-service } }
+    image: social-media/notification-service:local
+    environment:
+      <<: *kafka-env
+      SERVER_PORT: 8085
+      SPRING_DATA_MONGODB_URI: mongodb://mongo:27017/notificationdb?directConnection=true
+
+  feed-service:
+    <<: *spring-service
+    build: { context: ., args: { SERVICE: feed-service } }
+    image: social-media/feed-service:local
+    environment:
+      <<: *kafka-env
+      SERVER_PORT: 8086
+      SPRING_DATA_MONGODB_URI: mongodb://mongo:27017/feeddb?directConnection=true
+
+  # The only service published on the host
+  api-gateway:
+    <<: *spring-service
+    build: { context: ., args: { SERVICE: api-gateway } }
+    image: social-media/api-gateway:local
+    ports:
+      - "${GATEWAY_PORT:-8080}:8080"
+    environment:
+      SERVER_PORT: 8080
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env (see .env.example)}
+      SPRING_DATA_REDIS_HOST: redis
+      AUTH_SERVICE_URL: http://auth-service:8081
+      USER_SERVICE_URL: http://user-service:8082
+      POST_SERVICE_URL: http://post-service:8083
+      FOLLOW_SERVICE_URL: http://follow-service:8084
+      NOTIFICATION_SERVICE_URL: http://notification-service:8085
+      FEED_SERVICE_URL: http://feed-service:8086
+    # Starts once every service it routes to is healthy
+    depends_on:
+      redis: { condition: service_healthy }
+      auth-service: { condition: service_healthy }
+      user-service: { condition: service_healthy }
+      post-service: { condition: service_healthy }
+      follow-service: { condition: service_healthy }
+      notification-service: { condition: service_healthy }
+      feed-service: { condition: service_healthy }
 
 volumes:
   mongo-data:
+  post-images:

@@ -12,9 +12,11 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
  */
 public final class HeaderAuthSecurity {
 
-    /** Paths every service serves without authentication: error dispatch and API docs. */
+    /** Paths every service serves without authentication: error dispatch, health checks and API docs. */
     public static final String[] PUBLIC_PATHS = {
             "/error",
+            "/actuator/health",
+            "/actuator/health/**",
             "/v3/api-docs/**",
             "/swagger-ui/**",
             "/swagger-ui.html"

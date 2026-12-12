@@ -12,6 +12,7 @@
 
     <modules>
         <module>common</module>
+        <module>test-support</module>
         <module>auth-service</module>
         <module>user-service</module>
         <module>post-service</module>
@@ -29,10 +30,20 @@
         <spring.kafka.version>3.1.0</spring.kafka.version>
         <!-- 2.8.8 is the last springdoc release targeting Spring Boot 3.4 -->
         <springdoc.version>2.8.8</springdoc.version>
+        <testcontainers.version>1.21.4</testcontainers.version>
     </properties>
 
     <dependencyManagement>
         <dependencies>
+            <!-- Imported before Boot's BOM so it wins: Boot 3.4.5 pins Testcontainers 1.20.6,
+                 which speaks Docker API 1.32; Docker Engine 29 rejects anything below 1.44 -->
+            <dependency>
+                <groupId>org.testcontainers</groupId>
+                <artifactId>testcontainers-bom</artifactId>
+                <version>${testcontainers.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
             <dependency>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-dependencies</artifactId>
@@ -88,9 +99,20 @@
                     </configuration>
                 </plugin>
 
+                <!-- The root POM imports Boot's BOM instead of inheriting spring-boot-starter-parent,
+                     so the repackage goal (which makes `java -jar` work) must be bound explicitly -->
                 <plugin>
                     <groupId>org.springframework.boot</groupId>
                     <artifactId>spring-boot-maven-plugin</artifactId>
+                    <version>${spring.boot.version}</version>
+                    <executions>
+                        <execution>
+                            <id>repackage</id>
+                            <goals>
+                                <goal>repackage</goal>
+                            </goals>
+                        </execution>
+                    </executions>
                     <configuration>
                         <excludes>
                             <exclude>
@@ -102,6 +124,29 @@
                 </plugin>
             </plugins>
         </pluginManagement>
+
+        <plugins>
+            <!-- Unit tests (*Test) run in `test` via surefire; integration tests (*IT), which start
+                 real MongoDB and Kafka in Docker through Testcontainers, run in `verify` via failsafe -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-failsafe-plugin</artifactId>
+                <configuration>
+                    <!-- Test against the compiled classes, not the repackaged jar (whose classes sit
+                         under BOOT-INF/ where Spring cannot find them); spring-boot-starter-parent
+                         sets the same -->
+                    <classesDirectory>${project.build.outputDirectory}</classesDirectory>
+                </configuration>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>integration-test</goal>
+                            <goal>verify</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
     </build>
 
 
