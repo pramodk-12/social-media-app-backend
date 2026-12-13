@@ -19,9 +19,9 @@ import static org.springframework.data.mongodb.core.query.Query.query;
  * round, and if it dies another replica takes over once the expiry has passed.
  * <p>
  * A lease is not a lock: a holder that stalls (a long GC pause) past its expiry may still send a
- * batch after another replica took over. Delivery is at-least-once either way, and consumers
- * recognise the duplicates by event id (Phase 6). Replica clocks must roughly agree, as they do
- * with NTP.
+ * batch after another replica took over. Delivery is at-least-once either way, and every consumer
+ * absorbs duplicates: it applies an event by the key it is about, or by its event id where there is
+ * no such key. Replica clocks must roughly agree, as they do with NTP.
  */
 public class OutboxLease {
 

@@ -6,6 +6,7 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.mongodb.core.index.CompoundIndex;
+import org.springframework.data.mongodb.core.index.Indexed;
 import org.springframework.data.mongodb.core.mapping.Document;
 
 import java.time.Instant;
@@ -29,4 +30,14 @@ public class NotificationEntity implements TimeOrdered {
 
     private boolean isRead;
     private Instant createdAt;
+
+    /**
+     * The CloudEvents id of the event that caused this notification. A notification has no natural
+     * key: the same person may follow, unfollow and follow again, and each follow deserves its own
+     * notification. The event id tells a new follow from a redelivered one, and the unique index
+     * turns the redelivery's insert into a duplicate-key error the consumer ignores. Sparse, so
+     * notifications created without an event id (none today) are not limited to one.
+     */
+    @Indexed(name = "one_per_event", unique = true, sparse = true)
+    private String eventId;
 }

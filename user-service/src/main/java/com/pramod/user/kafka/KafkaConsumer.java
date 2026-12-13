@@ -1,5 +1,6 @@
 package com.pramod.user.kafka;
 
+import com.pramod.common.consumer.ConsumedEvents;
 import com.pramod.common.events.Topics;
 import com.pramod.common.events.UserCreatedEvent;
 import com.pramod.user.dto.UserDto;
@@ -21,6 +22,7 @@ import java.time.Instant;
 public class KafkaConsumer {
 
     private final UserService userService;
+    private final ConsumedEvents consumedEvents;
 
     @KafkaHandler
     public void handleUserCreated(UserCreatedEvent event) {
@@ -30,7 +32,9 @@ public class KafkaConsumer {
         dto.setUsername(event.getUsername());
         dto.setEmail(event.getEmail());
         dto.setAccountCreatedAt(Instant.parse(event.getCreatedAt())); // events carry ISO-8601 strings
-        userService.createUser(dto);
+        if (!userService.createUser(dto)) {
+            consumedEvents.duplicate(event);
+        }
     }
 
     @KafkaHandler(isDefault = true)

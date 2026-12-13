@@ -4,21 +4,26 @@ import com.pramod.common.pagination.TimeOrdered;
 import lombok.Data;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.mongodb.core.index.CompoundIndex;
-import org.springframework.data.mongodb.core.index.Indexed;
+import org.springframework.data.mongodb.core.index.CompoundIndexes;
 import org.springframework.data.mongodb.core.mapping.Document;
 
 import java.time.Instant;
 
 /**
  * One post in one follower's precomputed (fan-out-on-write) timeline.
- * <p>
- * The index matches the only read, "my feed, newest first", so a page is a bounded index
- * range scan however long the timeline grows. A unique (userId, postId) index arrives with
- * idempotent consumers in Phase 6: today a redelivered event would fail on it instead of
- * being absorbed.
+ * <ul>
+ *   <li>{@code user_newest_first} matches the only read, "my feed, newest first", so a page is a
+ *       bounded index range scan however long the timeline grows.</li>
+ *   <li>{@code one_copy_per_feed} makes a post appear at most once in a feed, so a redelivered
+ *       post.created is absorbed instead of duplicating every follower's copy. With postId first it
+ *       also serves post.deleted, which removes one post from every feed.</li>
+ * </ul>
  */
 @Document(collection = "feeds")
-@CompoundIndex(name = "user_newest_first", def = "{'userId': 1, 'createdAt': -1, '_id': -1}")
+@CompoundIndexes({
+        @CompoundIndex(name = "user_newest_first", def = "{'userId': 1, 'createdAt': -1, '_id': -1}"),
+        @CompoundIndex(name = "one_copy_per_feed", def = "{'postId': 1, 'userId': 1}", unique = true)
+})
 @Data
 public class FeedEntity implements TimeOrdered {
 
@@ -26,8 +31,6 @@ public class FeedEntity implements TimeOrdered {
     private String id;
 
     private String userId;     // whose feed
-    // post.deleted removes one post from every follower's feed; without this it scans the collection
-    @Indexed(name = "by_post")
     private String postId;
     private String authorId;
     private String caption;

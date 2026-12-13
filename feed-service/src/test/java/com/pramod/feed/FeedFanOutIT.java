@@ -96,7 +96,7 @@ class FeedFanOutIT {
         kafkaTemplate.send(Topics.FOLLOW_EVENTS, author, new FollowCreatedEvent(fan, author));
         await().atMost(EVENTUALLY).until(() -> followers(author).contains(fan));
 
-        // An unparseable timestamp fails processing every time: 3 retries 2 s apart, then the DLQ.
+        // An unparseable timestamp is a data failure: no retry can fix it, so it goes to the DLQ at once.
         // Both under one key, so the good event really is queued behind the poison on its partition
         String key = unique("partition");
         kafkaTemplate.send(Topics.POST_EVENTS, key, new PostCreatedEvent(poisonId, author, "poison", "not-a-date"));

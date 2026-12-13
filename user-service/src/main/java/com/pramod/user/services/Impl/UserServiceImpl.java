@@ -1,5 +1,6 @@
 package com.pramod.user.services.Impl;
 
+import com.mongodb.client.result.UpdateResult;
 import com.pramod.common.exception.ResourceNotFoundException;
 import com.pramod.user.dto.UpdateProfileRequest;
 import com.pramod.user.dto.UserDto;
@@ -25,16 +26,23 @@ public class UserServiceImpl implements UserService {
     }
 
     @Override
-    public void createUser(UserDto dto) {
-        UserEntity user = UserEntity.builder()
-                .id(dto.getId())
-                .username(dto.getUsername())
-                .email(dto.getEmail())
-                .bio(dto.getBio())
-                .accountStatus("ACTIVE")
-                .accountCreatedAt(dto.getAccountCreatedAt())
-                .build();
-        userRepository.save(user);
+    /**
+     * Called for every user.created delivery, and Kafka delivers at least once. A plain save would
+     * replace the whole document on a redelivery, wiping the name and bio the user has set since.
+     * An upsert with $setOnInsert writes the fields only when it creates the document; when the
+     * profile exists it matches and changes nothing.
+     */
+    public boolean createUser(UserDto dto) {
+        Update newProfile = new Update()
+                .setOnInsert("username", dto.getUsername())
+                .setOnInsert("email", dto.getEmail())
+                .setOnInsert("accountStatus", "ACTIVE")
+                .setOnInsert("accountCreatedAt", dto.getAccountCreatedAt());
+        if (dto.getBio() != null) {
+            newProfile.setOnInsert("bio", dto.getBio());
+        }
+        UpdateResult result = mongo.upsert(Query.query(Criteria.where("id").is(dto.getId())), newProfile, UserEntity.class);
+        return result.getUpsertedId() != null;
     }
 
     @Override

@@ -68,6 +68,13 @@
 			<artifactId>common</artifactId>
 			<version>1.0.0</version>
 		</dependency>
+        <!-- Integration tests (*IT): real MongoDB and Kafka through Testcontainers -->
+        <dependency>
+            <groupId>com.socialmedia</groupId>
+            <artifactId>test-support</artifactId>
+            <version>1.0.0</version>
+            <scope>test</scope>
+        </dependency>
 	</dependencies>
 
 	<build>

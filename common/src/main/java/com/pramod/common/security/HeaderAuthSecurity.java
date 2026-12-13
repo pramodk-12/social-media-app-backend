@@ -23,6 +23,10 @@ public final class HeaderAuthSecurity {
             "/actuator/health/**",
             "/actuator/info",
             "/actuator/prometheus",
+            // Replay is idempotent and only resends this service's own dead letters; like the
+            // rest of the actuator, it is reachable on the unpublished management port alone
+            "/actuator/deadletters",
+            "/actuator/deadletters/**",
             "/v3/api-docs/**",
             "/swagger-ui/**",
             "/swagger-ui.html"

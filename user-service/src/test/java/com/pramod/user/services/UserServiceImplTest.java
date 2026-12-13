@@ -6,6 +6,8 @@ import com.pramod.user.dto.UserDto;
 import com.pramod.user.entities.UserEntity;
 import com.pramod.user.repositories.UserRepository;
 import com.pramod.user.services.Impl.UserServiceImpl;
+import com.mongodb.client.result.UpdateResult;
+import org.bson.BsonString;
 import org.bson.Document;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -52,12 +54,32 @@ class UserServiceImplTest {
     }
 
     @Test
-    void createUser_keepsTheAuthServiceId() {
+    void createUser_upsertsByTheAuthServiceId_writingFieldsOnlyOnInsert() {
         UserDto dto = UserDto.builder().id("123").username("vijay_dev").email("vijay@example.com").build();
+        when(mongo.upsert(any(Query.class), any(Update.class), eq(UserEntity.class)))
+                .thenReturn(UpdateResult.acknowledged(0, 0L, new BsonString("123")));
 
-        userService.createUser(dto);
+        assertTrue(userService.createUser(dto));
 
-        verify(userRepository).save(argThat(user -> "123".equals(user.getId())));
+        ArgumentCaptor<Query> query = ArgumentCaptor.forClass(Query.class);
+        ArgumentCaptor<Update> update = ArgumentCaptor.forClass(Update.class);
+        verify(mongo).upsert(query.capture(), update.capture(), eq(UserEntity.class));
+        assertEquals(new Document("id", "123"), query.getValue().getQueryObject());
+        // Everything under $setOnInsert and nothing under $set: an existing profile is left alone
+        Document setOnInsert = (Document) update.getValue().getUpdateObject().get("$setOnInsert");
+        assertEquals("vijay_dev", setOnInsert.get("username"));
+        assertEquals("vijay@example.com", setOnInsert.get("email"));
+        assertEquals(1, update.getValue().getUpdateObject().size());
+        verify(userRepository, never()).save(any());
+    }
+
+    @Test
+    void createUser_forAnExistingProfile_reportsADuplicate() {
+        UserDto dto = UserDto.builder().id("123").username("vijay_dev").email("vijay@example.com").build();
+        when(mongo.upsert(any(Query.class), any(Update.class), eq(UserEntity.class)))
+                .thenReturn(UpdateResult.acknowledged(1, 0L, null));
+
+        assertFalse(userService.createUser(dto));
     }
 
     @Test

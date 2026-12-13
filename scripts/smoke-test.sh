@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Smoke test for the running stack (docker compose up -d --wait), through the gateway only.
 # One user journey across every service: register, login, profile, follow, post, feed, notifications,
-# delete; then checks the events on Kafka (through the kafka container), that the request was traced
-# end to end, and that metrics and dashboards are live.
+# delete; then checks the events on Kafka (through the kafka container), that a redelivered event is
+# absorbed by every consumer, that the request was traced end to end, and that metrics and
+# dashboards are live.
 # Usage: scripts/smoke-test.sh [gateway-url]     (default http://localhost:8080)
 # Observability URLs default to the compose ports: PROMETHEUS_URL, JAEGER_URL, GRAFANA_URL
 set -uo pipefail
@@ -31,6 +32,8 @@ login() { call -X POST "$G/auth/login" -H 'Content-Type: application/json' \
   -d "{\"username\":\"$1\",\"password\":\"password123\"}"; json "d['token']"; }
 # eventually <seconds> <command...>: retries until the command succeeds (asynchronous consumers)
 eventually() { local end=$((SECONDS + $1)); shift; until "$@"; do [ $SECONDS -ge $end ] && return 1; sleep 1; done; }
+# prom <PromQL>: the first result's value, or empty
+prom() { call -G "$PROM/api/v1/query" --data-urlencode "query=$1"; json "d['data']['result'][0]['value'][1] if d['data']['result'] else ''"; }
 
 # Warm-up: the gateway's circuit breaker times out after 1 s by default (fixed in Phase 9), which a
 # cold first registration can exceed even though it succeeds
@@ -85,6 +88,37 @@ event_types() { post_events | grep -o 'ce_type:[a-z.]*' | tr '\n' ' '; }
 check "post.events holds post.created then post.deleted, keyed by the post id" "ce_type:post.created ce_type:post.deleted " "$(event_types)"
 check "every record carries a ce_id and ce_source" 2 "$(post_events | grep -c 'ce_id:[0-9a-f-]\{36\}.*ce_source:/post-service')"
 
+# ---------- at-least-once delivery ----------
+
+# Redeliver bob's follow of alice exactly as Kafka stored it (same key, headers and ce_id), which is
+# what a consumer sees after a crash before its offset commit. Every consumer must absorb it.
+kafka() { MSYS_NO_PATHCONV=1 docker compose -f "$COMPOSE_FILE" exec -T kafka /opt/kafka/bin/"$@"; }
+follow_record() { kafka kafka-console-consumer.sh --bootstrap-server kafka:29092 --topic follow.events --from-beginning \
+  --timeout-ms 5000 --property print.headers=true --property print.key=true 2>/dev/null \
+  | grep "ce_type:follow.created" | grep "	$A_ID	" | head -1; }
+FOLLOW_RECORD=$(follow_record)
+check "bob's follow.created is on follow.events, keyed by alice" yes "$([ -n "$FOLLOW_RECORD" ] && echo yes)"
+dup_total() { local v; v=$(prom 'sum(events_skipped_total{type="follow.created",reason="duplicate"})'); echo "${v:-0}"; }
+DUPS_BEFORE=$(dup_total)
+printf '%s\n' "$FOLLOW_RECORD" | kafka kafka-console-producer.sh --bootstrap-server kafka:29092 --topic follow.events \
+  --property parse.headers=true --property parse.key=true >/dev/null 2>&1
+# One more duplicate in each of the two consumers of follow.events
+both_absorbed() { "$PY" -c "import sys; sys.exit(0 if float('$(dup_total)') >= float('$DUPS_BEFORE') + 2 else 1)"; }
+eventually 60 both_absorbed
+check "feed-service and notification-service both recognised the redelivery as a duplicate" yes "$(both_absorbed && echo yes)"
+call "$G/api/notifications" -H "Authorization: Bearer $TA"
+check "alice still has exactly one follow notification" 1 "$(json "sum(1 for i in d['items'] if i['type'] == 'FOLLOW')")"
+
+# Every consuming service parks what it cannot process, and can replay it from its management port
+dlq_services() { prom 'count(count by (application) (kafka_dlq_records_total))'; }
+dlq_ready() { [ "$(dlq_services)" = 3 ]; }
+eventually 45 dlq_ready
+check "user, feed and notification services each count dead letters" 3 "$(dlq_services)"
+DEADLETTERS=$(MSYS_NO_PATHCONV=1 docker compose -f "$COMPOSE_FILE" exec -T feed-service \
+  wget -qO- "http://localhost:9000/actuator/deadletters" 2>/dev/null)
+check "feed-service lists its dead-letter topics for replay" yes \
+  "$([[ "$DEADLETTERS" == *'"post.events.dlq"'* && "$DEADLETTERS" == *'"follow.events.dlq"'* ]] && echo yes)"
+
 for svc in auth-service user-service post-service follow-service notification-service feed-service; do
   call "$G/aggregate/$svc/v3/api-docs"; check "OpenAPI spec for $svc via gateway" 200 "$STATUS"
 done
@@ -102,7 +136,6 @@ traced() { local s; s=$(trace_services) && [[ " $s " == *" api-gateway "* && " $
 eventually 60 traced
 check "Jaeger trace spans gateway -> post-service -> Kafka -> feed-service" yes "$(traced && echo yes)"
 
-prom() { call -G "$PROM/api/v1/query" --data-urlencode "query=$1"; json "d['data']['result'][0]['value'][1] if d['data']['result'] else ''"; }
 all_up() { [ "$(prom 'sum(up{job="spring-services"})')" = 7 ]; }
 eventually 45 all_up; check "Prometheus scrapes all 7 services" 7 "$(prom 'sum(up{job="spring-services"})')"
 lag_seen() { [ -n "$(prom 'sum(outbox_publish_lag_seconds_count) > 0')" ]; }
