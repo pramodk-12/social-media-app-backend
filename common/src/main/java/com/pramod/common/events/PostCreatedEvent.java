@@ -7,9 +7,14 @@ import lombok.NoArgsConstructor;
 @Data
 @AllArgsConstructor
 @NoArgsConstructor
-public class PostCreatedEvent {
+public class PostCreatedEvent implements DomainEvent {
     private String postId;
     private String userId;
     private String caption;
     private String createdAt;
+
+    @Override
+    public String eventType() {
+        return "post.created";
+    }
 }

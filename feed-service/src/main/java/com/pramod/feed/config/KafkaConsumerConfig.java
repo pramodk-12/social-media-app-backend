@@ -1,5 +1,6 @@
 package com.pramod.feed.config;
 
+import com.pramod.common.events.Topics;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.apache.kafka.common.TopicPartition;
@@ -24,7 +25,9 @@ public class KafkaConsumerConfig {
         // so a dead-lettered event still leads back to the request that produced it.
         DeadLetterPublishingRecoverer deadLetters =
                 new DeadLetterPublishingRecoverer(kafkaTemplate,
-                        (record, ex) -> new TopicPartition(record.topic() + ".dlq", record.partition())
+                        // Same partition number: the dead-letter topics are declared with as many
+                        // partitions (EventTopicsAutoConfiguration)
+                        (record, ex) -> new TopicPartition(Topics.deadLetter(record.topic()), record.partition())
                 );
 
         // Every dead letter is an event some user's data is missing; alerting on this counter is
@@ -38,7 +41,7 @@ public class KafkaConsumerConfig {
         }, backOff);
     }
 
-    private static final List<String> CONSUMED_TOPICS = List.of("post.created", "follow.created", "follow.deleted");
+    private static final List<String> CONSUMED_TOPICS = List.of(Topics.POST_EVENTS, Topics.FOLLOW_EVENTS);
 
     private static Counter deadLetterCounter(MeterRegistry meterRegistry, String topic) {
         return Counter.builder("kafka.dlq.records")

@@ -1,1 +1,3 @@
 com.pramod.common.web.CommonWebAutoConfiguration
+com.pramod.common.events.EventTopicsAutoConfiguration
+com.pramod.common.outbox.OutboxAutoConfiguration

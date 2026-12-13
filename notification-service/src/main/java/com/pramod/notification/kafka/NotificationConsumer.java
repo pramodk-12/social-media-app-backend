@@ -1,7 +1,6 @@
 package com.pramod.notification.kafka;
 
 import com.pramod.common.events.CommentCreatedEvent;
-import com.pramod.common.events.FollowCreatedEvent;
 import com.pramod.common.events.PostLikedEvent;
 import com.pramod.notification.entities.NotificationEntity;
 import com.pramod.notification.repositories.NotificationRepository;
@@ -11,25 +10,11 @@ import org.springframework.stereotype.Service;
 
 import com.pramod.common.time.Timestamps;
 
-
+/** post.liked and comment.created arrive with likes and comments in Phase 7. */
 @Service
 @RequiredArgsConstructor
 public class NotificationConsumer {
     private final NotificationRepository notificationRepository;
-
-    @KafkaListener(topics = "follow.created", groupId = "notification-service-group")
-    public void handleFollow(FollowCreatedEvent event) {
-
-        NotificationEntity notification = new NotificationEntity();
-        notification.setUserId(event.getFollowingId());
-        notification.setType("FOLLOW");
-        notification.setActorId(event.getFollowerId());
-        notification.setMessage("started following you");
-        notification.setRead(false);
-        notification.setCreatedAt(Timestamps.now());
-
-        notificationRepository.save(notification);
-    }
 
     @KafkaListener(topics = "post.liked", groupId = "notification-group")
     public void handleLike(PostLikedEvent event) {

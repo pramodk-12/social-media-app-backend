@@ -2,7 +2,10 @@ package com.pramod.follow.services.Impl;
 
 import com.pramod.common.events.FollowCreatedEvent;
 import com.pramod.common.events.FollowDeletedEvent;
+import com.pramod.common.events.Topics;
 import com.pramod.common.exception.BadRequestException;
+import com.pramod.common.outbox.MongoTransactions;
+import com.pramod.common.outbox.Outbox;
 import com.pramod.common.pagination.CursorPage;
 import com.pramod.common.pagination.KeysetPagination;
 import com.pramod.common.time.Timestamps;
@@ -14,15 +17,15 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.mongodb.core.MongoOperations;
 import org.springframework.data.mongodb.core.query.Criteria;
-import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 
 @Service
 @RequiredArgsConstructor
 public class FollowServiceImpl implements FollowService {
     private final FollowRepository followRepository;
-    private final KafkaTemplate<String, Object> kafkaTemplate;
     private final MongoOperations mongo;
+    private final MongoTransactions transactions;
+    private final Outbox outbox;
 
     /**
      * Insert and let the unique (followerId, followingId) index decide, instead of
@@ -45,24 +48,25 @@ public class FollowServiceImpl implements FollowService {
                 .build();
 
         try {
-            followRepository.insert(follow);
+            // The edge and its event commit together; keyed by the followed user, see Topics
+            transactions.run(() -> {
+                followRepository.insert(follow);
+                outbox.append(Topics.FOLLOW_EVENTS, followingId, new FollowCreatedEvent(followerId, followingId));
+            });
         } catch (DuplicateKeyException e) {
-            return; // already following: follow is idempotent, and nothing changed to announce
+            // already following: follow is idempotent, and nothing changed to announce
         }
-
-        kafkaTemplate.send("follow.created",
-                new FollowCreatedEvent(followerId, followingId));
     }
 
     @Override
     public void unfollow(String followerId, String followingId) {
-        long deleted = followRepository.deleteByFollowerIdAndFollowingId(followerId, followingId);
-
-        // Only announce a change that happened; unfollowing a stranger is a no-op
-        if (deleted > 0) {
-            kafkaTemplate.send("follow.deleted",
-                    new FollowDeletedEvent(followerId, followingId));
-        }
+        transactions.run(() -> {
+            long deleted = followRepository.deleteByFollowerIdAndFollowingId(followerId, followingId);
+            // Only announce a change that happened; unfollowing a stranger is a no-op
+            if (deleted > 0) {
+                outbox.append(Topics.FOLLOW_EVENTS, followingId, new FollowDeletedEvent(followerId, followingId));
+            }
+        });
     }
 
     @Override

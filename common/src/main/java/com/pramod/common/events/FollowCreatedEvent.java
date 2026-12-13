@@ -7,7 +7,12 @@ import lombok.NoArgsConstructor;
 @Data
 @AllArgsConstructor
 @NoArgsConstructor
-public class FollowCreatedEvent {
+public class FollowCreatedEvent implements DomainEvent {
     private String followerId;
     private String followingId;
+
+    @Override
+    public String eventType() {
+        return "follow.created";
+    }
 }

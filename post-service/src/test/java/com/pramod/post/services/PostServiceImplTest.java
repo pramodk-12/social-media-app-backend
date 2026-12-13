@@ -1,14 +1,15 @@
 package com.pramod.post.services;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.pramod.common.events.PostCreatedEvent;
+import com.pramod.common.events.PostDeletedEvent;
+import com.pramod.common.events.Topics;
 import com.pramod.common.exception.ForbiddenException;
 import com.pramod.common.exception.ResourceNotFoundException;
+import com.pramod.common.outbox.MongoTransactions;
+import com.pramod.common.outbox.Outbox;
 import com.pramod.post.dto.CreatePostRequest;
 import com.pramod.post.dto.PostResponse;
-import com.pramod.post.entities.OutboxEvent;
 import com.pramod.post.entities.PostEntity;
-import com.pramod.post.observability.TraceContexts;
-import com.pramod.post.repositories.OutboxRepository;
 import com.pramod.post.repositories.PostRepository;
 import com.pramod.post.services.Impl.PostServiceImpl;
 import com.pramod.post.storage.ImageStorageService;
@@ -18,13 +19,13 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.mongodb.core.MongoOperations;
-import org.springframework.transaction.support.TransactionCallback;
-import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.Optional;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -35,27 +36,23 @@ class PostServiceImplTest {
     @Mock
     private PostRepository postRepository;
     @Mock
-    private OutboxRepository outboxRepository;
-    @Mock
     private ImageStorageService imageStorage;
     @Mock
-    private TransactionTemplate transactionTemplate;
+    private MongoTransactions transactions;
+    @Mock
+    private Outbox outbox;
     @Mock
     private MongoOperations mongo;
-    @Mock
-    private TraceContexts traceContexts;
 
     private PostServiceImpl postService;
 
     @BeforeEach
     void setUp() {
-        postService = new PostServiceImpl(postRepository, outboxRepository, new ObjectMapper(),
-                imageStorage, transactionTemplate, mongo, traceContexts);
+        postService = new PostServiceImpl(postRepository, imageStorage, transactions, outbox, mongo);
     }
 
     private void runTransactionsInline() {
-        when(transactionTemplate.execute(any())).thenAnswer(invocation ->
-                invocation.<TransactionCallback<?>>getArgument(0).doInTransaction(null));
+        when(transactions.execute(any())).thenAnswer(invocation -> invocation.<Supplier<?>>getArgument(0).get());
     }
 
     private static CreatePostRequest request() {
@@ -83,9 +80,9 @@ class PostServiceImplTest {
 
         assertEquals("post-1", response.id());
         assertEquals("http://gateway/images/img.png", response.imageUrl());
-        verify(transactionTemplate).execute(any());
-        verify(outboxRepository).save(argThat((OutboxEvent event) ->
-                "post.created".equals(event.getEventType()) && "post-1".equals(event.getAggregateId())));
+        verify(transactions).execute(any());
+        verify(outbox).append(eq(Topics.POST_EVENTS), eq("post-1"),
+                argThat((PostCreatedEvent event) -> "post-1".equals(event.getPostId())));
     }
 
     @Test
@@ -100,14 +97,27 @@ class PostServiceImplTest {
     }
 
     @Test
-    void deletePost_byOwner_deletesPostAndImage() {
-        PostEntity post = post(OWNER);
-        when(postRepository.findById("post-1")).thenReturn(Optional.of(post));
+    void deletePost_byOwner_deletesPostAndImage_andRecordsPostDeletedUnderThePostId() {
+        runTransactionsInline();
+        when(postRepository.findById("post-1")).thenReturn(Optional.of(post(OWNER)));
+        when(postRepository.deleteByIdAndUserId("post-1", OWNER)).thenReturn(1L);
 
         postService.deletePost("post-1", OWNER);
 
-        verify(postRepository).delete(post);
+        verify(outbox).append(eq(Topics.POST_EVENTS), eq("post-1"),
+                argThat((PostDeletedEvent event) -> "post-1".equals(event.getPostId())));
         verify(imageStorage).deleteQuietly("img.png");
+    }
+
+    @Test
+    void deletePost_lostToAConcurrentDelete_announcesNothing_andKeepsTheImageForTheWinner() {
+        runTransactionsInline();
+        when(postRepository.findById("post-1")).thenReturn(Optional.of(post(OWNER)));
+        when(postRepository.deleteByIdAndUserId("post-1", OWNER)).thenReturn(0L);
+
+        postService.deletePost("post-1", OWNER);
+
+        verifyNoInteractions(outbox, imageStorage);
     }
 
     @Test
@@ -116,8 +126,8 @@ class PostServiceImplTest {
 
         assertThrows(ForbiddenException.class, () -> postService.deletePost("post-1", "attacker"));
 
-        verify(postRepository, never()).delete(any());
-        verifyNoInteractions(imageStorage);
+        verify(postRepository, never()).deleteByIdAndUserId(any(), any());
+        verifyNoInteractions(imageStorage, outbox);
     }
 
     @Test

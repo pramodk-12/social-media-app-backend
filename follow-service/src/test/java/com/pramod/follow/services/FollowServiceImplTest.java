@@ -2,7 +2,10 @@ package com.pramod.follow.services;
 
 import com.pramod.common.events.FollowCreatedEvent;
 import com.pramod.common.events.FollowDeletedEvent;
+import com.pramod.common.events.Topics;
 import com.pramod.common.exception.BadRequestException;
+import com.pramod.common.outbox.MongoTransactions;
+import com.pramod.common.outbox.Outbox;
 import com.pramod.common.pagination.CursorPage;
 import com.pramod.follow.dto.FollowResponse;
 import com.pramod.follow.entities.FollowEntity;
@@ -17,7 +20,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.mongodb.core.MongoOperations;
 import org.springframework.data.mongodb.core.query.Query;
-import org.springframework.kafka.core.KafkaTemplate;
 
 import java.time.Instant;
 import java.util.List;
@@ -34,22 +36,32 @@ class FollowServiceImplTest {
     @Mock
     private FollowRepository followRepository;
     @Mock
-    private KafkaTemplate<String, Object> kafkaTemplate;
-    @Mock
     private MongoOperations mongo;
+    @Mock
+    private MongoTransactions transactions;
+    @Mock
+    private Outbox outbox;
 
     @InjectMocks
     private FollowServiceImpl followService;
+
+    private void runTransactionsInline() {
+        doAnswer(invocation -> {
+            invocation.<Runnable>getArgument(0).run();
+            return null;
+        }).when(transactions).run(any());
+    }
 
     @Test
     void follow_yourself_isRejected() {
         assertThrows(BadRequestException.class, () -> followService.follow("a", "a"));
 
-        verifyNoInteractions(followRepository, kafkaTemplate);
+        verifyNoInteractions(followRepository, outbox);
     }
 
     @Test
-    void follow_newEdge_insertsAndPublishesEvent() {
+    void follow_newEdge_insertsAndRecordsEventKeyedByTheFollowedUser() {
+        runTransactionsInline();
         followService.follow("a", "b");
 
         ArgumentCaptor<FollowEntity> saved = ArgumentCaptor.forClass(FollowEntity.class);
@@ -57,36 +69,39 @@ class FollowServiceImplTest {
         assertThat(saved.getValue().getFollowerId()).isEqualTo("a");
         assertThat(saved.getValue().getFollowingId()).isEqualTo("b");
         assertThat(saved.getValue().getCreatedAt()).isNotNull();
-        verify(kafkaTemplate).send("follow.created", new FollowCreatedEvent("a", "b"));
+        verify(outbox).append(Topics.FOLLOW_EVENTS, "b", new FollowCreatedEvent("a", "b"));
     }
 
     @Test
     void follow_alreadyFollowing_isANoOpWithoutEvent() {
+        runTransactionsInline();
         // The unique (followerId, followingId) index rejects the second edge, also under a race
         when(followRepository.insert(any(FollowEntity.class)))
                 .thenThrow(new DuplicateKeyException("E11000 duplicate key"));
 
         followService.follow("a", "b");
 
-        verify(kafkaTemplate, never()).send(any(String.class), any());
+        verifyNoInteractions(outbox);
     }
 
     @Test
-    void unfollow_existingFollow_publishesEvent() {
+    void unfollow_existingFollow_recordsEvent() {
+        runTransactionsInline();
         when(followRepository.deleteByFollowerIdAndFollowingId("a", "b")).thenReturn(1L);
 
         followService.unfollow("a", "b");
 
-        verify(kafkaTemplate).send("follow.deleted", new FollowDeletedEvent("a", "b"));
+        verify(outbox).append(Topics.FOLLOW_EVENTS, "b", new FollowDeletedEvent("a", "b"));
     }
 
     @Test
     void unfollow_whenNotFollowing_publishesNothing() {
+        runTransactionsInline();
         when(followRepository.deleteByFollowerIdAndFollowingId("a", "b")).thenReturn(0L);
 
         followService.unfollow("a", "b");
 
-        verify(kafkaTemplate, never()).send(any(String.class), any());
+        verifyNoInteractions(outbox);
     }
 
     @Test

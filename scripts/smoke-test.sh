@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Smoke test for the running stack (docker compose up -d --wait), through the gateway only.
-# One user journey across every service: register, login, profile, follow, post, feed, notifications;
-# then checks that the request was traced end to end and that metrics and dashboards are live.
+# One user journey across every service: register, login, profile, follow, post, feed, notifications,
+# delete; then checks the events on Kafka (through the kafka container), that the request was traced
+# end to end, and that metrics and dashboards are live.
 # Usage: scripts/smoke-test.sh [gateway-url]     (default http://localhost:8080)
 # Observability URLs default to the compose ports: PROMETHEUS_URL, JAEGER_URL, GRAFANA_URL
 set -uo pipefail
@@ -10,6 +11,7 @@ G="${1:-http://localhost:8080}"
 PROM="${PROMETHEUS_URL:-http://localhost:9090}"
 JAEGER="${JAEGER_URL:-http://localhost:16686}"
 GRAFANA="${GRAFANA_URL:-http://localhost:3000}"
+COMPOSE_FILE="$(dirname "$0")/../docker-compose.yml"
 PY="$(command -v python3 || command -v python)"
 PASS=0; FAIL=0
 S="$(date +%s)$RANDOM"
@@ -44,7 +46,7 @@ call "$G/api/users/me"; check "no token -> 401" 401 "$STATUS"
 check "gateway error carries a traceId" yes "$([ -n "$(json "d.get('traceId', '')")" ] && echo yes)"
 
 profile_ready() { call "$G/api/users/me" -H "Authorization: Bearer $1"; [ "$STATUS" = 200 ]; }
-eventually 30 profile_ready "$TA"; check "user-service projected alice's profile (user.created)" 200 "$STATUS"
+eventually 30 profile_ready "$TA"; check "user-service projected alice's profile (user.events: user.created)" 200 "$STATUS"
 A_ID=$(json "d['id']")
 eventually 30 profile_ready "$TB"; B_ID=$(json "d['id']")
 
@@ -63,10 +65,25 @@ POST_ID=$(json "d['id']"); IMAGE_URL=$(json "d['imageUrl']")
 check "image is served through the gateway" 200 "$(curl -s -o /dev/null -w '%{http_code}' "$IMAGE_URL")"
 
 in_feed() { call "$G/api/feed" -H "Authorization: Bearer $TB"; [ "$(json "d['items'][0]['postId'] if d['items'] else ''")" = "$POST_ID" ]; }
-eventually 30 in_feed; check "post reached bob's feed (outbox -> post.created -> fan-out)" yes "$(in_feed && echo yes)"
+eventually 30 in_feed; check "post reached bob's feed (outbox -> post.events -> fan-out)" yes "$(in_feed && echo yes)"
 
 notified() { call "$G/api/notifications" -H "Authorization: Bearer $TA"; [ "$(json "len(d['items'])")" -ge 1 ]; }
-eventually 30 notified; check "alice got a follow notification (follow.created)" yes "$(notified && echo yes)"
+eventually 30 notified; check "alice got a follow notification (follow.events: follow.created)" yes "$(notified && echo yes)"
+
+call -X DELETE "$G/api/posts/$POST_ID" -H "Authorization: Bearer $TA"; check "alice deletes the post -> 204" 204 "$STATUS"
+out_of_feed() { call "$G/api/feed" -H "Authorization: Bearer $TB"; [ "$(json "sum(1 for i in d['items'] if i['postId'] == '$POST_ID')")" = 0 ]; }
+eventually 30 out_of_feed; check "deleted post left bob's feed (post.events: post.deleted)" yes "$(out_of_feed && echo yes)"
+
+# ---------- events ----------
+
+# The post's records as Kafka stores them: CloudEvents headers, the post id as key, in order
+# MSYS_NO_PATHCONV: stops Git Bash on Windows rewriting the container path; ignored elsewhere
+post_events() { MSYS_NO_PATHCONV=1 docker compose -f "$COMPOSE_FILE" exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh \
+  --bootstrap-server kafka:29092 --topic post.events --from-beginning --timeout-ms 5000 \
+  --property print.headers=true --property print.key=true 2>/dev/null | grep "	$POST_ID	"; }
+event_types() { post_events | grep -o 'ce_type:[a-z.]*' | tr '\n' ' '; }
+check "post.events holds post.created then post.deleted, keyed by the post id" "ce_type:post.created ce_type:post.deleted " "$(event_types)"
+check "every record carries a ce_id and ce_source" 2 "$(post_events | grep -c 'ce_id:[0-9a-f-]\{36\}.*ce_source:/post-service')"
 
 for svc in auth-service user-service post-service follow-service notification-service feed-service; do
   call "$G/aggregate/$svc/v3/api-docs"; check "OpenAPI spec for $svc via gateway" 200 "$STATUS"
@@ -89,6 +106,9 @@ prom() { call -G "$PROM/api/v1/query" --data-urlencode "query=$1"; json "d['data
 all_up() { [ "$(prom 'sum(up{job="spring-services"})')" = 7 ]; }
 eventually 45 all_up; check "Prometheus scrapes all 7 services" 7 "$(prom 'sum(up{job="spring-services"})')"
 lag_seen() { [ -n "$(prom 'sum(outbox_publish_lag_seconds_count) > 0')" ]; }
+leaders() { prom 'sum(outbox_leader)'; }
+three_leaders() { [ "$(leaders)" = 3 ]; }
+eventually 45 three_leaders; check "one outbox publisher per producing service (auth, post, follow)" 3 "$(leaders)"
 eventually 45 lag_seen; check "outbox publish lag is recorded in Prometheus" yes "$(lag_seen && echo yes)"
 exemplars() { call -G "$PROM/api/v1/query_exemplars" --data-urlencode 'query=http_server_requests_seconds_bucket' \
   --data-urlencode "start=$(( $(date +%s) - 900 ))" --data-urlencode "end=$(date +%s)"

@@ -1,10 +1,9 @@
-package com.pramod.post.observability;
+package com.pramod.common.observability;
 
 import io.micrometer.tracing.Span;
 import io.micrometer.tracing.Tracer;
 import io.micrometer.tracing.propagation.Propagator;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.stereotype.Component;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -14,7 +13,6 @@ import java.util.Map;
  * work that finishes later on another thread: the outbox. Without it, the request that saved a
  * post and the job that publishes its event would show up as two unrelated traces.
  */
-@Component
 public class TraceContexts {
 
     private final ObjectProvider<Tracer> tracer;

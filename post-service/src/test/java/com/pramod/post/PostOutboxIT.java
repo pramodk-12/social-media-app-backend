@@ -1,10 +1,14 @@
 package com.pramod.post;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.pramod.common.events.EventHeaders;
+import com.pramod.common.events.PostCreatedEvent;
+import com.pramod.common.events.Topics;
+import com.pramod.common.outbox.Outbox;
+import com.pramod.common.outbox.OutboxEvent;
+import com.pramod.common.outbox.OutboxLease;
 import com.pramod.common.security.GatewayHeaders;
-import com.pramod.post.entities.OutboxEvent;
 import com.pramod.post.entities.PostEntity;
-import com.pramod.post.repositories.OutboxRepository;
 import com.pramod.testsupport.KafkaTopicReader;
 import com.pramod.testsupport.TestcontainersConfiguration;
 import org.bson.Document;
@@ -45,20 +49,24 @@ import java.util.stream.Stream;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.springframework.data.mongodb.core.query.Criteria.where;
 import static org.springframework.data.mongodb.core.query.Query.query;
 
 /**
- * The transactional outbox against a real MongoDB replica set (multi-document transactions)
- * and a real Kafka broker.
+ * The transactional outbox against a real MongoDB replica set (multi-document transactions,
+ * change streams) and a real Kafka broker.
+ * <p>
+ * The fallback sweep is set to a minute, far beyond every timeout here: each event in these tests
+ * reaches Kafka only because the change stream woke the publisher.
  * <p>
  * Spring Boot switches tracing and metrics export off in tests; {@code @AutoConfigureObservability}
  * turns them back on, so trace propagation and the Prometheus endpoint can be checked too.
  */
 @AutoConfigureObservability
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "post.upload.dir=target/it-uploads")
+        properties = {"post.upload.dir=target/it-uploads", "outbox.poll-interval=1m"})
 @Import(TestcontainersConfiguration.class)
 class PostOutboxIT {
 
@@ -73,25 +81,90 @@ class PostOutboxIT {
     @Autowired
     private KafkaContainer kafka;
     @MockitoSpyBean
-    private OutboxRepository outboxRepository;
+    private Outbox outbox;
 
     @Test
-    void createPost_commitsPostAndOutboxRow_thenPublisherDeliversEventKeyedByPostId() {
+    void createPost_isDeliveredWithinSeconds_keyedByPostId_inACloudEventsEnvelope() {
         String author = unique("author");
 
         ResponseEntity<JsonNode> created = createPost(author, "hello outbox");
         assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         String postId = created.getBody().get("id").asText();
+        OutboxEvent row = outboxRow(postId, "post.created");
 
-        // The scheduled publisher (every 5 s) sends the row and marks it SENT
-        try (KafkaTopicReader reader = new KafkaTopicReader(kafka.getBootstrapServers(), "post.created")) {
-            var events = reader.await(r -> postId.equals(r.key()), 1, Duration.ofSeconds(30), Duration.ofSeconds(1));
+        // Within 10 s although the sweep runs once a minute: the change stream rang the doorbell
+        try (KafkaTopicReader reader = new KafkaTopicReader(kafka.getBootstrapServers(), Topics.POST_EVENTS)) {
+            var events = reader.await(r -> postId.equals(r.key()), 1, Duration.ofSeconds(10), Duration.ofSeconds(1));
             assertThat(events).hasSize(1);
-            assertThat(events.get(0).value()).contains(author).contains("hello outbox");
+            var record = events.get(0);
+            assertThat(record.value()).contains(author).contains("hello outbox");
+            assertThat(EventHeaders.value(record.headers(), EventHeaders.SPEC_VERSION)).isEqualTo("1.0");
+            assertThat(EventHeaders.value(record.headers(), EventHeaders.TYPE)).isEqualTo("post.created");
+            // Fixed when the row was written: a resend would carry the same id
+            assertThat(EventHeaders.value(record.headers(), EventHeaders.ID)).isEqualTo(row.getEventId());
+            assertThat(EventHeaders.value(record.headers(), EventHeaders.SOURCE)).isEqualTo("/post-service");
+            assertThat(EventHeaders.value(record.headers(), EventHeaders.SUBJECT)).isEqualTo(postId);
+            assertThat(EventHeaders.value(record.headers(), EventHeaders.TIME)).isEqualTo(row.getCreatedAt().toString());
         }
-        await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
-                assertThat(mongo.findOne(query(where("aggregateId").is(postId)), OutboxEvent.class).getStatus())
-                        .isEqualTo(OutboxEvent.STATUS_SENT));
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+            OutboxEvent sent = outboxRow(postId, "post.created");
+            assertThat(sent.getStatus()).isEqualTo(OutboxEvent.STATUS_SENT);
+            assertThat(sent.getSentAt()).isNotNull();
+        });
+    }
+
+    @Test
+    void deletePost_publishesPostDeleted_onTheSamePartition_afterPostCreated() {
+        String author = unique("author");
+        String postId = createPost(author, "short-lived").getBody().get("id").asText();
+
+        ResponseEntity<Void> deleted = http.exchange("/api/posts/" + postId, HttpMethod.DELETE,
+                new HttpEntity<>(identity(author)), Void.class);
+        assertThat(deleted.getStatusCode().is2xxSuccessful()).isTrue();
+        assertThat(mongo.exists(query(where("_id").is(postId)), PostEntity.class)).isFalse();
+
+        try (KafkaTopicReader reader = new KafkaTopicReader(kafka.getBootstrapServers(), Topics.POST_EVENTS)) {
+            var events = reader.await(r -> postId.equals(r.key()), 2, Duration.ofSeconds(10), Duration.ofSeconds(1));
+            assertThat(events).extracting(r -> EventHeaders.value(r.headers(), EventHeaders.TYPE))
+                    .containsExactly("post.created", "post.deleted");
+            // One key, one partition, so every consumer sees them in this order
+            assertThat(events.get(1).partition()).isEqualTo(events.get(0).partition());
+            assertThat(events.get(1).offset()).isGreaterThan(events.get(0).offset());
+        }
+    }
+
+    @Test
+    void anUnreadableRow_isSetAside_andDoesNotHoldUpTheEventsBehindIt() {
+        // As if written by an older version whose event class has since been removed
+        OutboxEvent orphan = mongo.insert(OutboxEvent.builder()
+                .eventId(UUID.randomUUID().toString()).eventType("post.archived")
+                .topic(Topics.POST_EVENTS).messageKey(unique("orphan"))
+                .payloadType("com.pramod.common.events.PostArchivedEvent").payload("{}")
+                .status(OutboxEvent.STATUS_NEW).createdAt(Instant.now()).build());
+        String postId = createPost(unique("author"), "behind the orphan").getBody().get("id").asText();
+
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+            assertThat(mongo.findById(orphan.getId(), OutboxEvent.class).getStatus()).isEqualTo(OutboxEvent.STATUS_FAILED);
+            assertThat(outboxRow(postId, "post.created").getStatus()).isEqualTo(OutboxEvent.STATUS_SENT);
+        });
+    }
+
+    @Test
+    void onlyOneReplicaHoldsTheLease_untilItExpiresOrIsReleased() {
+        String name = unique("lease-test");
+        OutboxLease first = new OutboxLease(mongo, name, "replica-1", Duration.ofSeconds(2));
+        OutboxLease second = new OutboxLease(mongo, name, "replica-2", Duration.ofSeconds(2));
+
+        assertThat(first.tryAcquire()).isTrue();
+        assertThat(second.tryAcquire()).as("held by replica-1").isFalse();
+        assertThat(first.tryAcquire()).as("renewal by the holder").isTrue();
+
+        // replica-1 stops renewing (crashed): once the lease expires, replica-2 takes over
+        await().atMost(Duration.ofSeconds(10)).until(second::tryAcquire);
+        assertThat(first.tryAcquire()).as("the old holder is now locked out").isFalse();
+
+        second.release();
+        assertThat(first.tryAcquire()).as("released on shutdown, free at once").isTrue();
     }
 
     @Test
@@ -107,13 +180,13 @@ class PostOutboxIT {
         String postId = created.getBody().get("id").asText();
 
         // Stored with the row inside the request...
-        OutboxEvent row = mongo.findOne(query(where("aggregateId").is(postId)), OutboxEvent.class);
+        OutboxEvent row = outboxRow(postId, "post.created");
         assertThat(row.getTraceContext()).containsKey("traceparent");
         assertThat(row.getTraceContext().get("traceparent")).contains(traceId);
 
-        // ...and continued by the scheduled publisher, seconds later on another thread, so the
-        // record consumers receive belongs to the same trace as the HTTP request
-        try (KafkaTopicReader reader = new KafkaTopicReader(kafka.getBootstrapServers(), "post.created")) {
+        // ...and continued by the publisher, later and on another thread, so the record consumers
+        // receive belongs to the same trace as the HTTP request
+        try (KafkaTopicReader reader = new KafkaTopicReader(kafka.getBootstrapServers(), Topics.POST_EVENTS)) {
             var events = reader.await(r -> postId.equals(r.key()), 1, Duration.ofSeconds(30), Duration.ofSeconds(1));
             assertThat(events).hasSize(1);
             var header = events.get(0).headers().lastHeader("traceparent");
@@ -145,6 +218,7 @@ class PostOutboxIT {
             assertThat(metrics)
                     .contains("outbox_events_pending{")
                     .contains("outbox_publish_lag_seconds_count{")
+                    .containsPattern("outbox_leader\\{[^}]*} 1\\.0")
                     .contains("http_server_requests_seconds_bucket{")
                     .contains("application=\"post-service\"");
         });
@@ -154,7 +228,7 @@ class PostOutboxIT {
     void failureInsideTheTransaction_rollsBackThePost_andDeletesTheStoredImage() throws IOException {
         String author = unique("author");
         doThrow(new IllegalStateException("simulated outbox write failure"))
-                .when(outboxRepository).save(any(OutboxEvent.class));
+                .when(outbox).append(anyString(), anyString(), any(PostCreatedEvent.class));
         long imagesBefore = countImages();
 
         ResponseEntity<JsonNode> response = createPost(author, "never committed");
@@ -193,6 +267,10 @@ class PostOutboxIT {
         assertThat(plan.getBoolean("hasSortStage", false)).as("in-memory sort").isFalse();
         // limit 10 + 1 look-ahead row + the cursor's own row, which the range bound includes
         assertThat(plan.getInteger("docsExamined")).isLessThanOrEqualTo(12);
+    }
+
+    private OutboxEvent outboxRow(String postId, String eventType) {
+        return mongo.findOne(query(where("messageKey").is(postId).and("eventType").is(eventType)), OutboxEvent.class);
     }
 
     private JsonNode getPage(String author, String cursor) {

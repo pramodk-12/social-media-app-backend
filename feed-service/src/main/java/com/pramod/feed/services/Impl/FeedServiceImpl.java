@@ -1,6 +1,7 @@
 package com.pramod.feed.services.Impl;
 
 import com.pramod.common.events.PostCreatedEvent;
+import com.pramod.common.events.PostDeletedEvent;
 import com.pramod.common.pagination.CursorPage;
 import com.pramod.common.pagination.KeysetPagination;
 import com.pramod.feed.dto.FeedItemResponse;
@@ -71,6 +72,12 @@ public class FeedServiceImpl implements FeedService {
         // 3. Batch insert
         feedRepository.saveAll(feeds);
         fanOutSize.record(feeds.size());
+    }
+
+    /** One delete for every follower's copy, through the postId index. */
+    @Override
+    public void removePost(PostDeletedEvent event) {
+        feedRepository.deleteByPostId(event.getPostId());
     }
 
     @Override

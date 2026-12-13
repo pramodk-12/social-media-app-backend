@@ -5,12 +5,14 @@ import com.pramod.auth.dto.LoginRequestDto;
 import com.pramod.auth.dto.RegisterRequestDto;
 import com.pramod.auth.dto.RegisterResponse;
 import com.pramod.auth.entities.AuthUserEntity;
-import com.pramod.auth.kafka.KafkaProducer;
 import com.pramod.auth.repositories.UserRepository;
 import com.pramod.auth.services.AuthService;
+import com.pramod.common.events.Topics;
 import com.pramod.common.events.UserCreatedEvent;
 import com.pramod.common.exception.ConflictException;
 import com.pramod.common.exception.UnauthorizedException;
+import com.pramod.common.outbox.MongoTransactions;
+import com.pramod.common.outbox.Outbox;
 import com.pramod.common.security.JwtTokenUtil;
 import com.pramod.common.time.Timestamps;
 import lombok.RequiredArgsConstructor;
@@ -31,7 +33,8 @@ public class AuthServiceImpl implements AuthService {
     private final UserRepository userRepository;
     private final BCryptPasswordEncoder passwordEncoder;
     private final JwtTokenUtil jwtTokenUtil;
-    private final KafkaProducer kafkaProducer;
+    private final MongoTransactions transactions;
+    private final Outbox outbox;
 
     @Override
     public RegisterResponse register(RegisterRequestDto request) {
@@ -56,20 +59,22 @@ public class AuthServiceImpl implements AuthService {
                 .build();
 
         try {
-            userRepository.insert(user);
+            // The account and its user.created event commit together: no account without a
+            // profile downstream, and no profile for an account that was never stored
+            transactions.run(() -> {
+                userRepository.insert(user);
+                outbox.append(Topics.USER_EVENTS, user.getId(), new UserCreatedEvent(
+                        user.getId(),
+                        user.getUsername(),
+                        user.getEmail(),
+                        user.getAccountCreatedAt().toString()
+                ));
+            });
         } catch (DuplicateKeyException e) {
             // The guarantee: the unique index rejected the loser of that race
             throw new ConflictException("Username or email already registered");
         }
 
-        UserCreatedEvent event = new UserCreatedEvent(
-                user.getId(),
-                user.getUsername(),
-                user.getEmail(),
-                user.getAccountCreatedAt().toString()
-        );
-
-        kafkaProducer.sendUserCreatedEvent(event);
         return new RegisterResponse(user.getId(), user.getUsername());
     }
 

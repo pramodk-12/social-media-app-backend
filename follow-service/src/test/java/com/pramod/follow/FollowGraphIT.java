@@ -1,6 +1,8 @@
 package com.pramod.follow;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.pramod.common.events.EventHeaders;
+import com.pramod.common.events.Topics;
 import com.pramod.common.security.GatewayHeaders;
 import com.pramod.follow.entities.FollowEntity;
 import com.pramod.testsupport.KafkaTopicReader;
@@ -64,10 +66,28 @@ class FollowGraphIT {
 
         assertThat(mongo.count(query(where("followerId").is(fan).and("followingId").is(star)), FollowEntity.class))
                 .isEqualTo(1);
-        try (KafkaTopicReader reader = new KafkaTopicReader(kafka.getBootstrapServers(), "follow.created")) {
+        try (KafkaTopicReader reader = new KafkaTopicReader(kafka.getBootstrapServers(), Topics.FOLLOW_EVENTS)) {
             var events = reader.await(r -> r.value().contains(fan) && r.value().contains(star), 1,
                     Duration.ofSeconds(20), Duration.ofSeconds(2));
             assertThat(events).as("follow.created events for one edge").hasSize(1);
+            assertThat(events.get(0).key()).as("keyed by the followed user").isEqualTo(star);
+        }
+    }
+
+    @Test
+    void followThenUnfollow_arriveInOrder_onOnePartition() {
+        String fan = unique("fan"), star = unique("star");
+
+        assertThat(follow(fan, star)).isEqualTo(HttpStatus.NO_CONTENT);
+        http.exchange("/api/follow/" + star, HttpMethod.DELETE, as(fan), Void.class);
+
+        try (KafkaTopicReader reader = new KafkaTopicReader(kafka.getBootstrapServers(), Topics.FOLLOW_EVENTS)) {
+            var events = reader.await(r -> star.equals(r.key()) && r.value().contains(fan), 2,
+                    Duration.ofSeconds(20), Duration.ofSeconds(1));
+            // On two topics, a consumer could apply the unfollow first and keep a follower that left
+            assertThat(events).extracting(r -> EventHeaders.value(r.headers(), EventHeaders.TYPE))
+                    .containsExactly("follow.created", "follow.deleted");
+            assertThat(events.get(1).partition()).isEqualTo(events.get(0).partition());
         }
     }
 

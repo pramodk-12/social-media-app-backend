@@ -3,6 +3,8 @@ package com.pramod.feed;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.pramod.common.events.FollowCreatedEvent;
 import com.pramod.common.events.PostCreatedEvent;
+import com.pramod.common.events.PostDeletedEvent;
+import com.pramod.common.events.Topics;
 import com.pramod.common.security.GatewayHeaders;
 import com.pramod.feed.entities.FeedEntity;
 import com.pramod.feed.entities.FollowCache;
@@ -59,10 +61,10 @@ class FeedFanOutIT {
         String fan = unique("fan"), author = unique("author");
         String postId = new ObjectId().toHexString();
 
-        kafkaTemplate.send("follow.created", new FollowCreatedEvent(fan, author));
+        kafkaTemplate.send(Topics.FOLLOW_EVENTS, author, new FollowCreatedEvent(fan, author));
         await().atMost(EVENTUALLY).until(() -> followers(author).contains(fan));
 
-        kafkaTemplate.send("post.created", postId, new PostCreatedEvent(postId, author, "fresh post", Instant.now().toString()));
+        kafkaTemplate.send(Topics.POST_EVENTS, postId, new PostCreatedEvent(postId, author, "fresh post", Instant.now().toString()));
         await().atMost(EVENTUALLY).until(() ->
                 mongo.exists(query(where("userId").is(fan).and("postId").is(postId)), FeedEntity.class));
 
@@ -72,21 +74,39 @@ class FeedFanOutIT {
     }
 
     @Test
+    void deletedPost_leavesEveryFollowersFeed() {
+        String fan1 = unique("fan"), fan2 = unique("fan"), author = unique("author");
+        String postId = new ObjectId().toHexString();
+        kafkaTemplate.send(Topics.FOLLOW_EVENTS, author, new FollowCreatedEvent(fan1, author));
+        kafkaTemplate.send(Topics.FOLLOW_EVENTS, author, new FollowCreatedEvent(fan2, author));
+        await().atMost(EVENTUALLY).until(() -> followers(author).containsAll(java.util.List.of(fan1, fan2)));
+
+        kafkaTemplate.send(Topics.POST_EVENTS, postId, new PostCreatedEvent(postId, author, "oops", Instant.now().toString()));
+        await().atMost(EVENTUALLY).until(() ->
+                mongo.count(query(where("postId").is(postId)), FeedEntity.class) == 2);
+
+        kafkaTemplate.send(Topics.POST_EVENTS, postId, new PostDeletedEvent(postId, author, Instant.now().toString()));
+        await().atMost(EVENTUALLY).until(() -> !mongo.exists(query(where("postId").is(postId)), FeedEntity.class));
+    }
+
+    @Test
     void poisonEvent_isRetriedThenDeadLettered_andDoesNotBlockTheEventsBehindIt() {
         String fan = unique("fan"), author = unique("author");
         String poisonId = new ObjectId().toHexString(), goodId = new ObjectId().toHexString();
-        kafkaTemplate.send("follow.created", new FollowCreatedEvent(fan, author));
+        kafkaTemplate.send(Topics.FOLLOW_EVENTS, author, new FollowCreatedEvent(fan, author));
         await().atMost(EVENTUALLY).until(() -> followers(author).contains(fan));
 
-        // An unparseable timestamp fails processing every time: 3 retries 2 s apart, then the DLQ
-        kafkaTemplate.send("post.created", poisonId, new PostCreatedEvent(poisonId, author, "poison", "not-a-date"));
-        kafkaTemplate.send("post.created", goodId, new PostCreatedEvent(goodId, author, "good", Instant.now().toString()));
+        // An unparseable timestamp fails processing every time: 3 retries 2 s apart, then the DLQ.
+        // Both under one key, so the good event really is queued behind the poison on its partition
+        String key = unique("partition");
+        kafkaTemplate.send(Topics.POST_EVENTS, key, new PostCreatedEvent(poisonId, author, "poison", "not-a-date"));
+        kafkaTemplate.send(Topics.POST_EVENTS, key, new PostCreatedEvent(goodId, author, "good", Instant.now().toString()));
 
         String originalTrace;
-        try (KafkaTopicReader topic = new KafkaTopicReader(kafka.getBootstrapServers(), "post.created")) {
-            originalTrace = traceIdOf(topic.await(r -> poisonId.equals(r.key()), 1, EVENTUALLY, Duration.ZERO).get(0));
+        try (KafkaTopicReader topic = new KafkaTopicReader(kafka.getBootstrapServers(), Topics.POST_EVENTS)) {
+            originalTrace = traceIdOf(topic.await(r -> r.value().contains(poisonId), 1, EVENTUALLY, Duration.ZERO).get(0));
         }
-        try (KafkaTopicReader dlq = new KafkaTopicReader(kafka.getBootstrapServers(), "post.created.dlq")) {
+        try (KafkaTopicReader dlq = new KafkaTopicReader(kafka.getBootstrapServers(), Topics.deadLetter(Topics.POST_EVENTS))) {
             var deadLetters = dlq.await(r -> r.value().contains(poisonId), 1, EVENTUALLY, Duration.ZERO);
             assertThat(deadLetters).hasSize(1);
             // The dead letter belongs to the same trace as the event that failed, so it can be traced
@@ -99,7 +119,7 @@ class FeedFanOutIT {
 
         // What an alert fires on: nothing else about a dead letter is visible from outside
         String metrics = http.getForObject("/actuator/prometheus", String.class);
-        assertThat(metrics).containsPattern("kafka_dlq_records_total\\{[^}]*topic=\"post.created\"[^}]*} [1-9]");
+        assertThat(metrics).containsPattern("kafka_dlq_records_total\\{[^}]*topic=\"post.events\"[^}]*} [1-9]");
         assertThat(metrics).contains("feed_fanout_size_feeds_count{");
     }
 

@@ -1,19 +1,18 @@
 package com.pramod.post.services.Impl;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pramod.common.events.PostCreatedEvent;
+import com.pramod.common.events.PostDeletedEvent;
+import com.pramod.common.events.Topics;
 import com.pramod.common.exception.ForbiddenException;
 import com.pramod.common.exception.ResourceNotFoundException;
+import com.pramod.common.outbox.MongoTransactions;
+import com.pramod.common.outbox.Outbox;
 import com.pramod.common.pagination.CursorPage;
 import com.pramod.common.pagination.KeysetPagination;
 import com.pramod.common.time.Timestamps;
 import com.pramod.post.dto.CreatePostRequest;
 import com.pramod.post.dto.PostResponse;
-import com.pramod.post.entities.OutboxEvent;
 import com.pramod.post.entities.PostEntity;
-import com.pramod.post.observability.TraceContexts;
-import com.pramod.post.repositories.OutboxRepository;
 import com.pramod.post.repositories.PostRepository;
 import com.pramod.post.services.PostService;
 import com.pramod.post.storage.ImageStorageService;
@@ -21,22 +20,17 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.data.mongodb.core.MongoOperations;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.support.TransactionTemplate;
 
 
 @Service
 @RequiredArgsConstructor
 public class PostServiceImpl implements PostService {
 
-    private static final String POST_CREATED_TOPIC = "post.created";
-
     private final PostRepository postRepository;
-    private final OutboxRepository outboxRepository;
-    private final ObjectMapper objectMapper;
     private final ImageStorageService imageStorage;
-    private final TransactionTemplate transactionTemplate;
+    private final MongoTransactions transactions;
+    private final Outbox outbox;
     private final MongoOperations mongo;
-    private final TraceContexts traceContexts;
 
     /**
      * The image goes to disk; the post and its outbox event go to Mongo in one transaction.
@@ -48,9 +42,9 @@ public class PostServiceImpl implements PostService {
         String imageKey = imageStorage.store(request.getImage());
 
         try {
-            // TransactionTemplate instead of @Transactional: the transaction has to finish
-            // inside this try block, so a failure at commit time is compensated too
-            PostEntity saved = transactionTemplate.execute(status ->
+            // A transaction run here instead of @Transactional: it has to finish inside this try
+            // block, so a failure at commit time is compensated too
+            PostEntity saved = transactions.execute(() ->
                     savePostWithOutboxEvent(userId, request.getCaption(), imageKey));
             return toResponse(saved);
         } catch (RuntimeException e) {
@@ -67,28 +61,12 @@ public class PostServiceImpl implements PostService {
                 .createdAt(Timestamps.now())
                 .build());
 
-        PostCreatedEvent postCreatedEvent = new PostCreatedEvent(
+        outbox.append(Topics.POST_EVENTS, savedPost.getId(), new PostCreatedEvent(
                 savedPost.getId(),
                 savedPost.getUserId(),
                 savedPost.getCaption(),
                 savedPost.getCreatedAt().toString() // events carry ISO-8601 strings
-        );
-
-        try {
-            outboxRepository.save(OutboxEvent.builder()
-                    .aggregateType("POST")
-                    .aggregateId(savedPost.getId())
-                    .eventType(POST_CREATED_TOPIC)
-                    .payloadType(PostCreatedEvent.class.getName())
-                    .payload(objectMapper.writeValueAsString(postCreatedEvent))
-                    .status(OutboxEvent.STATUS_NEW)
-                    .createdAt(Timestamps.now())
-                    .traceContext(traceContexts.current())
-                    .build());
-        } catch (JsonProcessingException e) {
-            throw new IllegalStateException("Failed to serialize post event", e);
-        }
-
+        ));
         return savedPost;
     }
 
@@ -114,7 +92,9 @@ public class PostServiceImpl implements PostService {
 
     /**
      * Posts are public, so a non-owner gets 403 rather than 404: there is nothing to hide.
-     * Feeds still list the deleted post until post.deleted events exist (Phase 5).
+     * The post and its post.deleted event commit together, under the post's id like post.created,
+     * so every consumer sees the delete after the create. The image goes only after the commit:
+     * deleted first, a failed transaction would leave a post whose image is gone.
      */
     @Override
     public void deletePost(String postId, String currentUserId) {
@@ -123,8 +103,18 @@ public class PostServiceImpl implements PostService {
             throw new ForbiddenException("You can only delete your own posts");
         }
 
-        postRepository.delete(post);
-        imageStorage.deleteQuietly(post.getImageKey());
+        boolean deleted = transactions.execute(() -> {
+            // Conditional, so of two concurrent deletes only one removes the post and announces it
+            if (postRepository.deleteByIdAndUserId(postId, currentUserId) == 0) {
+                return false;
+            }
+            outbox.append(Topics.POST_EVENTS, postId, new PostDeletedEvent(
+                    postId, currentUserId, Timestamps.now().toString()));
+            return true;
+        });
+        if (deleted) {
+            imageStorage.deleteQuietly(post.getImageKey());
+        }
     }
 
     private PostEntity findPost(String postId) {

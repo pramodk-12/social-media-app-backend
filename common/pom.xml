@@ -95,16 +95,24 @@
             <artifactId>spring-data-mongodb</artifactId>
             <scope>provided</scope>
         </dependency>
+        <!-- The shared outbox and event envelope; every service that publishes or consumes events
+             already has Spring Kafka. Provided, so the gateway's classpath stays free of it. -->
+        <dependency>
+            <groupId>org.springframework.kafka</groupId>
+            <artifactId>spring-kafka</artifactId>
+            <scope>provided</scope>
+        </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>
             <scope>test</scope>
         </dependency>
-        <!-- Optional in spring-data-mongodb, but MongoOperations' signatures need it to be mocked -->
+        <!-- Optional in spring-data-mongodb; the outbox watches a change stream with it, and
+             MongoOperations' signatures need it to be mocked -->
         <dependency>
             <groupId>org.mongodb</groupId>
             <artifactId>mongodb-driver-sync</artifactId>
-            <scope>test</scope>
+            <scope>provided</scope>
         </dependency>
         <!-- Shared OpenAPI setup; only activates in services that add a springdoc starter -->
         <dependency>

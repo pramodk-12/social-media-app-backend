@@ -1,5 +1,7 @@
 package com.pramod.auth;
 
+import com.pramod.common.events.EventHeaders;
+import com.pramod.common.events.Topics;
 import com.pramod.testsupport.KafkaTopicReader;
 import com.pramod.testsupport.TestcontainersConfiguration;
 import org.junit.jupiter.api.Test;
@@ -49,6 +51,15 @@ class AuthFlowIT {
         ResponseEntity<Map> registered = register(name, name + "@Example.com");
         assertThat(registered.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         assertThat(registered.getBody()).containsEntry("username", name.toLowerCase());
+        String userId = (String) registered.getBody().get("userId");
+
+        // Committed with the account, published through the outbox under the user's id
+        try (KafkaTopicReader reader = new KafkaTopicReader(kafka.getBootstrapServers(), Topics.USER_EVENTS)) {
+            var events = reader.await(r -> userId.equals(r.key()), 1, Duration.ofSeconds(20), Duration.ZERO);
+            assertThat(events).hasSize(1);
+            assertThat(EventHeaders.value(events.get(0).headers(), EventHeaders.TYPE)).isEqualTo("user.created");
+            assertThat(EventHeaders.value(events.get(0).headers(), EventHeaders.SOURCE)).isEqualTo("/auth-service");
+        }
 
         ResponseEntity<Map> login = http.postForEntity("/auth/login",
                 Map.of("username", name.toUpperCase(), "password", "password123"), Map.class);
@@ -81,7 +92,8 @@ class AuthFlowIT {
         assertThat(statuses).filteredOn(s -> s == HttpStatus.CONFLICT).hasSize(attempts - 1);
         assertThat(mongo.count(query(where("username").is(name)), "auth-users")).isEqualTo(1);
 
-        try (KafkaTopicReader reader = new KafkaTopicReader(kafka.getBootstrapServers(), "user.created")) {
+        // The losers' transactions rolled back with their inserts, so their events never existed
+        try (KafkaTopicReader reader = new KafkaTopicReader(kafka.getBootstrapServers(), Topics.USER_EVENTS)) {
             var events = reader.await(r -> r.value().contains("\"" + name + "\""), 1,
                     Duration.ofSeconds(20), Duration.ofSeconds(2));
             assertThat(events).as("user.created events for %s", name).hasSize(1);
