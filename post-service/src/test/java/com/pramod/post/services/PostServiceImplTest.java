@@ -43,12 +43,14 @@ class PostServiceImplTest {
     private Outbox outbox;
     @Mock
     private MongoOperations mongo;
+    @Mock
+    private LikedPosts likedPosts;
 
     private PostServiceImpl postService;
 
     @BeforeEach
     void setUp() {
-        postService = new PostServiceImpl(postRepository, imageStorage, transactions, outbox, mongo);
+        postService = new PostServiceImpl(postRepository, imageStorage, transactions, outbox, mongo, likedPosts);
     }
 
     private void runTransactionsInline() {

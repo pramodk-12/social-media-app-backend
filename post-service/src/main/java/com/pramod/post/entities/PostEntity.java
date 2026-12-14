@@ -25,4 +25,14 @@ public class PostEntity implements TimeOrdered {
     private String imageUrl; // legacy: only set on posts created before imageKey existed
     private String imageKey; // storage key; the public URL is derived from it when read
     private Instant createdAt;
+
+    /**
+     * Stored on the post, so a read costs the same whatever the count; counting the rows instead
+     * would cost as much as the post has likes, on every feed render. Applied from post.liked and
+     * the other engagement events by {@code EngagementCounters}, exactly once each, a few
+     * milliseconds after the like itself. Posts written before Phase 7 have no field: it reads as 0,
+     * which was true.
+     */
+    private long likeCount;
+    private long commentCount;
 }

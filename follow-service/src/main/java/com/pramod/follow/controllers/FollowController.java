@@ -1,6 +1,7 @@
 package com.pramod.follow.controllers;
 
 import com.pramod.common.pagination.CursorPage;
+import com.pramod.follow.dto.FollowCountsResponse;
 import com.pramod.follow.dto.FollowResponse;
 import com.pramod.follow.services.FollowService;
 import jakarta.validation.constraints.Max;
@@ -28,6 +29,11 @@ public class FollowController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void unfollow(@AuthenticationPrincipal String followerId, @PathVariable String userId) {
         followService.unfollow(followerId, userId);
+    }
+
+    @GetMapping("/counts/{userId}")
+    public FollowCountsResponse getCounts(@PathVariable String userId) {
+        return followService.getCounts(userId);
     }
 
     @GetMapping("/followers/{userId}")

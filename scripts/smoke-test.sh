@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Smoke test for the running stack (docker compose up -d --wait), through the gateway only.
 # One user journey across every service: register, login, profile, follow, post, feed, notifications,
-# delete; then checks the events on Kafka (through the kafka container), that a redelivered event is
+# likes, comments and counts, delete; then checks the events on Kafka (through the kafka container), that a redelivered event is
 # absorbed by every consumer, that the request was traced end to end, and that metrics and
 # dashboards are live.
 # Usage: scripts/smoke-test.sh [gateway-url]     (default http://localhost:8080)
@@ -73,6 +73,53 @@ eventually 30 in_feed; check "post reached bob's feed (outbox -> post.events -> 
 notified() { call "$G/api/notifications" -H "Authorization: Bearer $TA"; [ "$(json "len(d['items'])")" -ge 1 ]; }
 eventually 30 notified; check "alice got a follow notification (follow.events: follow.created)" yes "$(notified && echo yes)"
 
+# ---------- likes, comments and counts ----------
+
+# A second post, so the first one's event history above stays post.created then post.deleted
+call -X POST "$G/api/posts" -H "Authorization: Bearer $TA" -F "image=@$IMG;type=image/png" --form-string "caption=engage $S"
+P2=$(json "d['id']")
+call -X PUT "$G/api/posts/$P2/like" -H "Authorization: Bearer $TB"; check "bob likes alice's post -> 204" 204 "$STATUS"
+call -X PUT "$G/api/posts/$P2/like" -H "Authorization: Bearer $TB"; check "a second like (double tap) -> 204" 204 "$STATUS"
+call -X PUT "$G/api/posts/$P2/like" -H "Authorization: Bearer $TA"; check "alice likes her own post -> 204" 204 "$STATUS"
+# stats <token> <expression over the post's stats>
+stats() { call "$G/api/posts/stats?ids=$P2" -H "Authorization: Bearer $1"; json "(lambda s: $2)(d[0])"; }
+liked_twice() { [ "$(stats "$TB" "s['likeCount']")" = 2 ]; }
+eventually 30 liked_twice; check "likeCount counts each person once (post.liked -> counter)" 2 "$(stats "$TB" "s['likeCount']")"
+check "bob sees likedByMe" True "$(stats "$TB" "s['likedByMe']")"
+call "$G/api/posts/$P2" -H "Authorization: Bearer $TB"
+check "the post itself carries the counts and likedByMe" "2 True" "$(json "f\"{d['likeCount']} {d['likedByMe']}\"")"
+
+comment() { call -X POST "$G/api/posts/$P2/comments" -H "Authorization: Bearer $TB" -H 'Content-Type: application/json' \
+  -H "Idempotency-Key: smoke-$S" -d "{\"text\":\"$1\"}" -D "$TMP/comment-headers"; }
+comment "nice photo"; check "bob comments with an Idempotency-Key -> 201" 201 "$STATUS"; C_ID=$(json "d['id']")
+comment "nice photo"; check "the retry with the same key -> 201" 201 "$STATUS"
+check "the retry returns the first comment, not a second one" "$C_ID" "$(json "d['id']")"
+check "the retry is marked Idempotent-Replayed" true \
+  "$(tr -d '\r' < "$TMP/comment-headers" | awk -F': ' 'tolower($1) == "idempotent-replayed" { print $2 }')"
+comment "something else"; check "the same key for different words -> 422" 422 "$STATUS"
+commented() { [ "$(stats "$TB" "s['commentCount']")" = 1 ]; }
+eventually 30 commented; check "commentCount is 1 (comment.created -> counter)" 1 "$(stats "$TB" "s['commentCount']")"
+
+# kinds: alice's notifications as "FOLLOW=n LIKE=n COMMENT=n"
+kinds() { call "$G/api/notifications" -H "Authorization: Bearer $TA"
+  json "' '.join(f\"{t}={sum(1 for i in d['items'] if i['type'] == t)}\" for t in ('FOLLOW', 'LIKE', 'COMMENT'))"; }
+engaged() { [ "$(kinds)" = "FOLLOW=1 LIKE=1 COMMENT=1" ]; }
+eventually 30 engaged
+check "alice was told of bob's like and comment, once each, and not of her own like" "FOLLOW=1 LIKE=1 COMMENT=1" "$(kinds)"
+
+call -X DELETE "$G/api/posts/$P2/like" -H "Authorization: Bearer $TB"; check "bob unlikes -> 204" 204 "$STATUS"
+unliked() { [ "$(stats "$TB" "s['likeCount']") $(kinds)" = "1 FOLLOW=1 LIKE=0 COMMENT=1" ]; }
+eventually 30 unliked
+check "the unlike takes the count down and the like notification away (post.unliked)" "1 FOLLOW=1 LIKE=0 COMMENT=1" \
+  "$(stats "$TB" "s['likeCount']") $(kinds)"
+check "bob no longer sees likedByMe" False "$(stats "$TB" "s['likedByMe']")"
+
+follow_counts() { call "$G/api/follow/counts/$1" -H "Authorization: Bearer $TA"; json "f\"{d['followers']} {d['following']}\""; }
+counted() { [ "$(follow_counts "$A_ID")" = "1 0" ] && [ "$(follow_counts "$B_ID")" = "0 1" ]; }
+eventually 30 counted
+check "follow counts: alice has 1 follower, bob follows 1 (follow.events -> counter)" "1 0 / 0 1" \
+  "$(follow_counts "$A_ID") / $(follow_counts "$B_ID")"
+
 call -X DELETE "$G/api/posts/$POST_ID" -H "Authorization: Bearer $TA"; check "alice deletes the post -> 204" 204 "$STATUS"
 out_of_feed() { call "$G/api/feed" -H "Authorization: Bearer $TB"; [ "$(json "sum(1 for i in d['items'] if i['postId'] == '$POST_ID')")" = 0 ]; }
 eventually 30 out_of_feed; check "deleted post left bob's feed (post.events: post.deleted)" yes "$(out_of_feed && echo yes)"
@@ -102,18 +149,19 @@ dup_total() { local v; v=$(prom 'sum(events_skipped_total{type="follow.created",
 DUPS_BEFORE=$(dup_total)
 printf '%s\n' "$FOLLOW_RECORD" | kafka kafka-console-producer.sh --bootstrap-server kafka:29092 --topic follow.events \
   --property parse.headers=true --property parse.key=true >/dev/null 2>&1
-# One more duplicate in each of the two consumers of follow.events
-both_absorbed() { "$PY" -c "import sys; sys.exit(0 if float('$(dup_total)') >= float('$DUPS_BEFORE') + 2 else 1)"; }
-eventually 60 both_absorbed
-check "feed-service and notification-service both recognised the redelivery as a duplicate" yes "$(both_absorbed && echo yes)"
+# One more duplicate in each of the three consumers of follow.events
+all_absorbed() { "$PY" -c "import sys; sys.exit(0 if float('$(dup_total)') >= float('$DUPS_BEFORE') + 3 else 1)"; }
+eventually 60 all_absorbed
+check "feed, notification and follow services all recognised the redelivery as a duplicate" yes "$(all_absorbed && echo yes)"
 call "$G/api/notifications" -H "Authorization: Bearer $TA"
 check "alice still has exactly one follow notification" 1 "$(json "sum(1 for i in d['items'] if i['type'] == 'FOLLOW')")"
+check "and still exactly one follower: the counter applied the event once" "1 0" "$(follow_counts "$A_ID")"
 
 # Every consuming service parks what it cannot process, and can replay it from its management port
 dlq_services() { prom 'count(count by (application) (kafka_dlq_records_total))'; }
-dlq_ready() { [ "$(dlq_services)" = 3 ]; }
+dlq_ready() { [ "$(dlq_services)" = 5 ]; }
 eventually 45 dlq_ready
-check "user, feed and notification services each count dead letters" 3 "$(dlq_services)"
+check "user, post, follow, feed and notification services each count dead letters" 5 "$(dlq_services)"
 DEADLETTERS=$(MSYS_NO_PATHCONV=1 docker compose -f "$COMPOSE_FILE" exec -T feed-service \
   wget -qO- "http://localhost:9000/actuator/deadletters" 2>/dev/null)
 check "feed-service lists its dead-letter topics for replay" yes \

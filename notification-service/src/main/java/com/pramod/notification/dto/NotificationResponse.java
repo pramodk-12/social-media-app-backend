@@ -10,12 +10,13 @@ public record NotificationResponse(
         String message,
         String actorId,
         String postId,
+        String commentId,
         boolean read,
         Instant createdAt
 ) {
 
     public static NotificationResponse from(NotificationEntity n) {
         return new NotificationResponse(n.getId(), n.getType(), n.getMessage(), n.getActorId(),
-                n.getPostId(), n.isRead(), n.getCreatedAt());
+                n.getPostId(), n.getCommentId(), n.isRead(), n.getCreatedAt());
     }
 }

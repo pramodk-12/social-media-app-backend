@@ -26,7 +26,10 @@ public class NotificationEntity implements TimeOrdered {
     private String message;
 
     private String actorId;     // who triggered
-    private String postId;      // optional
+    @Indexed(name = "by_post", sparse = true)
+    private String postId;      // LIKE and COMMENT: lets a deleted post take its notifications with it
+    @Indexed(name = "by_comment", sparse = true)
+    private String commentId;   // COMMENT: lets a deleted comment take its notification with it
 
     private boolean isRead;
     private Instant createdAt;

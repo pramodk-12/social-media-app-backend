@@ -12,14 +12,23 @@ import com.pramod.common.pagination.KeysetPagination;
 import com.pramod.common.time.Timestamps;
 import com.pramod.post.dto.CreatePostRequest;
 import com.pramod.post.dto.PostResponse;
+import com.pramod.post.dto.PostStatsResponse;
 import com.pramod.post.entities.PostEntity;
 import com.pramod.post.repositories.PostRepository;
+import com.pramod.post.services.LikedPosts;
 import com.pramod.post.services.PostService;
 import com.pramod.post.storage.ImageStorageService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.mongodb.core.MongoOperations;
 import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.stereotype.Service;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 
 @Service
@@ -31,6 +40,7 @@ public class PostServiceImpl implements PostService {
     private final MongoTransactions transactions;
     private final Outbox outbox;
     private final MongoOperations mongo;
+    private final LikedPosts likedPosts;
 
     /**
      * The image goes to disk; the post and its outbox event go to Mongo in one transaction.
@@ -46,7 +56,7 @@ public class PostServiceImpl implements PostService {
             // block, so a failure at commit time is compensated too
             PostEntity saved = transactions.execute(() ->
                     savePostWithOutboxEvent(userId, request.getCaption(), imageKey));
-            return toResponse(saved);
+            return toResponse(saved, false); // nobody has liked it yet
         } catch (RuntimeException e) {
             imageStorage.deleteQuietly(imageKey);
             throw e;
@@ -71,23 +81,43 @@ public class PostServiceImpl implements PostService {
     }
 
     @Override
-    public CursorPage<PostResponse> getPostsByUser(String userId, String cursor, int limit) {
-        return KeysetPagination.newestFirst(mongo, PostEntity.class,
-                        Criteria.where("userId").is(userId), cursor, limit)
-                .map(this::toResponse);
+    public CursorPage<PostResponse> getPostsByUser(String userId, String viewerId, String cursor, int limit) {
+        CursorPage<PostEntity> page = KeysetPagination.newestFirst(mongo, PostEntity.class,
+                Criteria.where("userId").is(userId), cursor, limit);
+        Set<String> liked = likedPosts.likedBy(viewerId, page.items().stream().map(PostEntity::getId).toList());
+        return page.map(post -> toResponse(post, liked.contains(post.getId())));
     }
 
     @Override
-    public PostResponse getPostById(String postId) {
-        return toResponse(findPost(postId));
+    public PostResponse getPostById(String postId, String viewerId) {
+        PostEntity post = findPost(postId);
+        return toResponse(post, likedPosts.likedBy(viewerId, postId));
+    }
+
+    /**
+     * Counts and likedByMe for many posts in two queries, in the order asked. Posts that no longer
+     * exist are left out rather than failing the whole page.
+     */
+    @Override
+    public List<PostStatsResponse> getStats(List<String> postIds, String viewerId) {
+        Query query = Query.query(Criteria.where("_id").in(postIds));
+        query.fields().include("likeCount", "commentCount");
+        Map<String, PostEntity> posts = mongo.find(query, PostEntity.class).stream()
+                .collect(Collectors.toMap(PostEntity::getId, Function.identity()));
+        Set<String> liked = likedPosts.likedBy(viewerId, posts.keySet());
+        return postIds.stream().distinct()
+                .filter(posts::containsKey)
+                .map(id -> new PostStatsResponse(id, posts.get(id).getLikeCount(),
+                        posts.get(id).getCommentCount(), liked.contains(id)))
+                .toList();
     }
 
     // Storing only the key means the image host (gateway today, a CDN later) is pure configuration
-    private PostResponse toResponse(PostEntity post) {
+    private PostResponse toResponse(PostEntity post, boolean likedByMe) {
         String imageUrl = post.getImageKey() != null
                 ? imageStorage.publicUrl(post.getImageKey())
                 : post.getImageUrl(); // posts created before imageKey existed
-        return PostResponse.from(post, imageUrl);
+        return PostResponse.from(post, imageUrl, likedByMe);
     }
 
     /**
@@ -95,6 +125,10 @@ public class PostServiceImpl implements PostService {
      * The post and its post.deleted event commit together, under the post's id like post.created,
      * so every consumer sees the delete after the create. The image goes only after the commit:
      * deleted first, a failed transaction would leave a post whose image is gone.
+     * <p>
+     * Its likes and comments are not deleted here: a popular post can have millions, more than one
+     * transaction may hold. They are removed afterwards, in batches, when post-service reads its
+     * own post.deleted event (see EngagementCleanup).
      */
     @Override
     public void deletePost(String postId, String currentUserId) {

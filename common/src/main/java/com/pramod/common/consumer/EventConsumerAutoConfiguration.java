@@ -1,5 +1,6 @@
 package com.pramod.common.consumer;
 
+import com.pramod.common.outbox.MongoTransactions;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.springframework.beans.factory.annotation.Value;
@@ -9,6 +10,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.kafka.DefaultKafkaConsumerFactoryCustomizer;
 import org.springframework.boot.autoconfigure.kafka.KafkaAutoConfiguration;
 import org.springframework.context.annotation.Bean;
+import org.springframework.data.mongodb.core.MongoOperations;
 import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
 import org.springframework.kafka.core.ConsumerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -68,6 +70,16 @@ public class EventConsumerAutoConfiguration {
     DeadLetterRecoverer deadLetterRecoverer(KafkaTemplate<?, ?> kafkaTemplate, ProducerFactory<?, ?> producerFactory,
                                             MeterRegistry meterRegistry, ConsumedTopics consumedTopics) {
         return new DeadLetterRecoverer(kafkaTemplate, producerFactory, meterRegistry, consumedTopics);
+    }
+
+    /**
+     * For a service that both consumes and keeps MongoDB transactions (the outbox), so an effect
+     * with no natural key, such as a counter, can be applied exactly once.
+     */
+    @Bean
+    @ConditionalOnProperty(prefix = "outbox", name = "enabled", havingValue = "true")
+    AppliedEvents appliedEvents(MongoOperations mongo, MongoTransactions transactions) {
+        return new AppliedEvents(mongo, transactions);
     }
 
     /** Picked up by Spring Boot's listener container factory, so every @KafkaListener uses it. */

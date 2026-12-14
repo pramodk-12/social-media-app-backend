@@ -30,6 +30,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.springframework.data.mongodb.core.query.Criteria.where;
 import static org.springframework.data.mongodb.core.query.Query.query;
 
@@ -118,6 +119,49 @@ class FollowGraphIT {
     }
 
     @Test
+    void manyPeopleFollowingOneUserAtOnce_areAllCounted_andAnUnfollowIsTakenOff() throws Exception {
+        String star = unique("star");
+        int fans = 40;
+        ExecutorService pool = Executors.newFixedThreadPool(16);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<HttpStatus>> results = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        for (int i = 0; i < fans; i++) {
+            String fan = unique("fan" + i);
+            names.add(fan);
+            results.add(pool.submit(() -> {
+                start.await();
+                return follow(fan, star);
+            }));
+        }
+        start.countDown();
+        for (Future<HttpStatus> result : results) {
+            assertThat(result.get()).isEqualTo(HttpStatus.NO_CONTENT);
+        }
+        pool.shutdown();
+        assertThat(follow(names.get(0), star)).isEqualTo(HttpStatus.NO_CONTENT); // a repeat counts nothing
+
+        // Applied from follow.events by follow-service's own consumer, a moment after the requests
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
+                assertThat(counts(star).get("followers").asLong()).isEqualTo(fans));
+        assertThat(counts(names.get(0)).get("following").asLong()).isEqualTo(1);
+
+        http.exchange("/api/follow/" + star, HttpMethod.DELETE, as(names.get(0)), Void.class);
+        http.exchange("/api/follow/" + star, HttpMethod.DELETE, as(names.get(0)), Void.class);
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
+            assertThat(counts(star).get("followers").asLong()).isEqualTo(fans - 1);
+            assertThat(counts(names.get(0)).get("following").asLong()).isZero();
+        });
+    }
+
+    @Test
+    void someoneNobodyFollows_hasZeroCounts() {
+        JsonNode counts = counts(unique("nobody"));
+        assertThat(counts.get("followers").asLong()).isZero();
+        assertThat(counts.get("following").asLong()).isZero();
+    }
+
+    @Test
     void startup_createsTheUniqueEdgeIndexAndBothListIndexes() {
         List<IndexInfo> indexes = mongo.indexOps(FollowEntity.class).getIndexInfo();
 
@@ -129,6 +173,10 @@ class FollowGraphIT {
     private HttpStatus follow(String follower, String following) {
         return HttpStatus.valueOf(http.exchange("/api/follow/" + following, HttpMethod.POST, as(follower), Void.class)
                 .getStatusCode().value());
+    }
+
+    private JsonNode counts(String userId) {
+        return http.exchange("/api/follow/counts/" + userId, HttpMethod.GET, as(userId), JsonNode.class).getBody();
     }
 
     /** What the gateway would forward after validating the caller's JWT. */

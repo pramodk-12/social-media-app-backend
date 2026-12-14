@@ -9,7 +9,9 @@ import com.pramod.common.outbox.Outbox;
 import com.pramod.common.pagination.CursorPage;
 import com.pramod.common.pagination.KeysetPagination;
 import com.pramod.common.time.Timestamps;
+import com.pramod.follow.dto.FollowCountsResponse;
 import com.pramod.follow.dto.FollowResponse;
+import com.pramod.follow.entities.FollowCounts;
 import com.pramod.follow.entities.FollowEntity;
 import com.pramod.follow.repositories.FollowRepository;
 import com.pramod.follow.services.FollowService;
@@ -67,6 +69,15 @@ public class FollowServiceImpl implements FollowService {
                 outbox.append(Topics.FOLLOW_EVENTS, followingId, new FollowDeletedEvent(followerId, followingId));
             }
         });
+    }
+
+    /** Applied from the follow events a few milliseconds after the follow, see FollowCounters. */
+    @Override
+    public FollowCountsResponse getCounts(String userId) {
+        FollowCounts counts = mongo.findById(userId, FollowCounts.class);
+        return counts == null
+                ? new FollowCountsResponse(userId, 0, 0)
+                : new FollowCountsResponse(userId, counts.getFollowers(), counts.getFollowing());
     }
 
     @Override

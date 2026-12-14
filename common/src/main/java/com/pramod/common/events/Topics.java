@@ -14,7 +14,11 @@ public final class Topics {
 
     /** user.created; key = user id. */
     public static final String USER_EVENTS = "user.events";
-    /** post.created, post.deleted; key = post id. */
+    /**
+     * post.created, post.deleted, post.liked, post.unliked, comment.created, comment.deleted;
+     * key = post id. Everything that happens to one post is on one partition, in order: an unlike
+     * never overtakes its like, and nothing about a post arrives after its delete.
+     */
     public static final String POST_EVENTS = "post.events";
     /**
      * follow.created, follow.deleted; key = the followed user's id. That keeps follow and unfollow of
