@@ -170,6 +170,9 @@ services:
       # 10,000 in production (application.properties). Low here, so a local stack, and the smoke
       # test, exercise both fan-out on write and fan-out on read with a handful of users
       FEED_CELEBRITYTHRESHOLD: ${FEED_CELEBRITY_THRESHOLD:-2}
+      # Like and comment counts for feed pages. No depends_on: without post-service the feed is
+      # served without counts, so it need not wait for it
+      POST_SERVICE_URL: http://post-service:8083
     depends_on:
       mongo: { condition: service_healthy }
       kafka: { condition: service_healthy }

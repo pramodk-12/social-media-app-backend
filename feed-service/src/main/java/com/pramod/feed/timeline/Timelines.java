@@ -1,5 +1,6 @@
 package com.pramod.feed.timeline;
 
+import com.pramod.feed.cache.RedisBreaker;
 import com.pramod.common.pagination.Cursor;
 import com.pramod.feed.config.FeedProperties;
 import com.pramod.feed.entities.FeedEntity;
@@ -39,8 +40,11 @@ public class Timelines {
     private final MongoOperations mongo;
     private final FeedProperties properties;
     private final MeterRegistry meterRegistry;
+    private final RedisBreaker redisBreaker;
 
-    public Timelines(TimelineCache cache, MongoOperations mongo, FeedProperties properties, MeterRegistry meterRegistry) {
+    public Timelines(TimelineCache cache, MongoOperations mongo, FeedProperties properties, MeterRegistry meterRegistry,
+                     RedisBreaker redisBreaker) {
+        this.redisBreaker = redisBreaker;
         this.cache = cache;
         this.mongo = mongo;
         this.properties = properties;
@@ -63,9 +67,9 @@ public class Timelines {
     public List<List<TimelineEntry>> read(List<Source> sources, Cursor after, int n) {
         Map<String, TimelineCache.Slice> slices;
         try {
-            slices = cache.read(sources.stream().map(Source::key).toList(), after, n);
+            slices = redisBreaker.call(() -> cache.read(sources.stream().map(Source::key).toList(), after, n));
         } catch (DataAccessException e) {
-            log.warn("Timeline cache unavailable, reading MongoDB: {}", e.toString());
+            RedisBreaker.logFailure(log, "Timeline cache unavailable, reading MongoDB", e);
             count("cache_down", sources.size());
             return sources.stream().map(source -> fromDatabase(source, after, n)).toList();
         }
@@ -96,9 +100,9 @@ public class Timelines {
     private TimelineCache.Slice rebuild(Source source, Cursor after, int n) {
         List<TimelineEntry> newest = fromDatabase(source, null, properties.timelineSize());
         try {
-            cache.rebuild(source.key(), newest);
+            redisBreaker.run(() -> cache.rebuild(source.key(), newest));
         } catch (DataAccessException e) {
-            log.warn("Could not cache timeline {}: {}", source.key(), e.toString());
+            RedisBreaker.logFailure(log, "Could not cache timeline " + source.key(), e);
         }
         count("rebuild", 1);
         List<TimelineEntry> page = newest.stream().filter(e -> after == null || e.isOlderThan(after)).limit(n).toList();

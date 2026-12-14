@@ -1,5 +1,8 @@
 package com.pramod.feed.services.Impl;
 
+import com.pramod.feed.cache.RedisBreaker;
+import com.pramod.feed.dto.PostStatsResponse;
+import com.pramod.feed.posts.PostStats;
 import com.mongodb.bulk.BulkWriteResult;
 import com.mongodb.client.result.DeleteResult;
 import com.mongodb.client.result.UpdateResult;
@@ -68,6 +71,8 @@ public class FeedServiceImpl implements FeedService {
     private final Timelines timelines;
     private final PostBodies postBodies;
     private final Celebrities celebrities;
+    private final PostStats postStats;
+    private final RedisBreaker redisBreaker;
 
     // Feed rows written per post. Fan-out on write costs O(followers): this shows how skewed that
     // is, and is what feed.celebrity-threshold caps
@@ -81,7 +86,11 @@ public class FeedServiceImpl implements FeedService {
                            Timelines timelines,
                            PostBodies postBodies,
                            Celebrities celebrities,
+                           PostStats postStats,
+                           RedisBreaker redisBreaker,
                            MeterRegistry meterRegistry) {
+        this.postStats = postStats;
+        this.redisBreaker = redisBreaker;
         this.feedRepository = feedRepository;
         this.mongo = mongo;
         this.consumedEvents = consumedEvents;
@@ -247,14 +256,31 @@ public class FeedServiceImpl implements FeedService {
             }
         }
         dropFromTimelines(sources, gone);
+        items = withCounts(items, userId);
 
         String next = more ? page.get(page.size() - 1).toCursor().encode() : null;
         return new CursorPage<>(items, next);
     }
 
+    /**
+     * Adds each item's like and comment counts, as the reader sees them, from post-service. If it
+     * cannot answer in time the page is served without them (null counts): a feed is still useful
+     * without numbers, and an error page is not (see PostStats).
+     */
+    private List<FeedItemResponse> withCounts(List<FeedItemResponse> items, String viewerId) {
+        Map<String, PostStatsResponse> stats = postStats.find(items.stream().map(FeedItemResponse::postId).toList(), viewerId);
+        if (stats.isEmpty()) {
+            return items;
+        }
+        return items.stream().map(item -> {
+            PostStatsResponse counts = stats.get(item.postId());
+            return counts == null ? item : item.withStats(counts);
+        }).toList();
+    }
+
     private void dropFromTimelines(List<Timelines.Source> sources, List<String> postIds) {
         try {
-            timelineCache.remove(sources.stream().map(Timelines.Source::key).toList(), postIds);
+            redisBreaker.run(() -> timelineCache.remove(sources.stream().map(Timelines.Source::key).toList(), postIds));
         } catch (org.springframework.dao.DataAccessException e) {
             // Harmless: the post cache keeps hiding them until the timelines expire
         }

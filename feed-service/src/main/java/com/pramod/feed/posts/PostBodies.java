@@ -1,5 +1,6 @@
 package com.pramod.feed.posts;
 
+import com.pramod.feed.cache.RedisBreaker;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pramod.feed.config.FeedProperties;
@@ -53,9 +54,11 @@ public class PostBodies {
     private final FeedProperties properties;
     private final Counter hits;
     private final Counter misses;
+    private final RedisBreaker redisBreaker;
 
     public PostBodies(StringRedisTemplate redis, MongoOperations mongo, ObjectMapper objectMapper,
-                      FeedProperties properties, MeterRegistry meterRegistry) {
+                      FeedProperties properties, MeterRegistry meterRegistry, RedisBreaker redisBreaker) {
+        this.redisBreaker = redisBreaker;
         this.redis = redis;
         this.mongo = mongo;
         this.objectMapper = objectMapper;
@@ -78,7 +81,7 @@ public class PostBodies {
         boolean cacheUp = true;
 
         try {
-            List<String> cached = redis.opsForValue().multiGet(postIds.stream().map(PostBodies::key).toList());
+            List<String> cached = redisBreaker.call(() -> redis.opsForValue().multiGet(postIds.stream().map(PostBodies::key).toList()));
             for (int i = 0; i < postIds.size(); i++) {
                 String value = cached == null ? null : cached.get(i);
                 if (value == null) {
@@ -88,7 +91,7 @@ public class PostBodies {
                 }
             }
         } catch (DataAccessException e) {
-            log.warn("Post cache unavailable, reading posts from MongoDB: {}", e.toString());
+            RedisBreaker.logFailure(log, "Post cache unavailable, reading posts from MongoDB", e);
             cacheUp = false;
             missing = postIds;
         }
@@ -159,19 +162,19 @@ public class PostBodies {
     private void fillIfAbsent(Map<String, String> values) {
         try {
             Expiration ttl = Expiration.from(properties.postTtl());
-            redis.executePipelined((RedisCallback<Object>) connection -> {
+            redisBreaker.run(() -> redis.executePipelined((RedisCallback<Object>) connection -> {
                 values.forEach((postId, value) -> connection.stringCommands().set(
                         key(postId).getBytes(StandardCharsets.UTF_8), value.getBytes(StandardCharsets.UTF_8),
                         ttl, RedisStringCommands.SetOption.ifAbsent()));
                 return null;
-            });
+            }));
         } catch (DataAccessException e) {
-            log.warn("Could not fill the post cache: {}", e.toString());
+            RedisBreaker.logFailure(log, "Could not fill the post cache", e);
         }
     }
 
     private static FeedItemResponse toItem(FeedPost post) {
-        return new FeedItemResponse(post.getId(), post.getAuthorId(), post.getCaption(), post.getCreatedAt());
+        return FeedItemResponse.of(post.getId(), post.getAuthorId(), post.getCaption(), post.getCreatedAt());
     }
 
     private String encode(FeedItemResponse item) {
@@ -185,7 +188,7 @@ public class PostBodies {
     private FeedItemResponse decode(String postId, String value) {
         try {
             Cached cached = objectMapper.readValue(value, Cached.class);
-            return new FeedItemResponse(postId, cached.authorId(), cached.caption(), Instant.ofEpochMilli(cached.createdAt()));
+            return FeedItemResponse.of(postId, cached.authorId(), cached.caption(), Instant.ofEpochMilli(cached.createdAt()));
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("Unreadable cached post " + postId, e);
         }

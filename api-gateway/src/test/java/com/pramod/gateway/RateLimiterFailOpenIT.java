@@ -4,6 +4,8 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 
 import com.pramod.common.security.JwtTokenUtil;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -40,6 +42,8 @@ class RateLimiterFailOpenIT {
     private JwtTokenUtil jwt;
     @Autowired
     private MeterRegistry meterRegistry;
+    @Autowired
+    private CircuitBreakerRegistry circuitBreakers;
 
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
@@ -65,6 +69,24 @@ class RateLimiterFailOpenIT {
         Counter failOpen = meterRegistry.find("gateway.ratelimit.requests").tags("group", "api/feed", "outcome", "fail_open").counter();
         assertThat(failOpen).isNotNull();
         assertThat(failOpen.count()).isEqualTo(3);
+    }
+
+    /** After 5 failed calls the breaker opens: requests no longer wait on Redis at all. */
+    @Test
+    void withoutRedis_theLimiterSoonStopsAskingIt() {
+        WebClient client = WebClient.create("http://localhost:" + port);
+        String token = "Bearer " + jwt.generateToken("someone", UUID.randomUUID().toString());
+        for (int i = 0; i < 6; i++) {
+            client.get().uri("/api/users/me").header(HttpHeaders.AUTHORIZATION, token)
+                    .retrieve().toBodilessEntity().block(Duration.ofSeconds(10));
+        }
+        assertThat(circuitBreakers.circuitBreaker("redis").getState()).isEqualTo(CircuitBreaker.State.OPEN);
+
+        long started = System.nanoTime();
+        ResponseEntity<Void> response = client.get().uri("/api/users/me").header(HttpHeaders.AUTHORIZATION, token)
+                .retrieve().toBodilessEntity().block(Duration.ofSeconds(10));
+        assertThat(response.getStatusCode().value()).isEqualTo(200);
+        assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofMillis(200));
     }
 
     @Test

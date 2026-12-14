@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.ServletWebRequest;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
+import org.springframework.web.multipart.MultipartException;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
 import java.net.URI;
@@ -62,6 +63,16 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     public ResponseEntity<Object> handleDuplicateKey(DuplicateKeyException ex, WebRequest request) {
         ProblemDetail body = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, "Resource already exists");
         return handleExceptionInternal(ex, body, new HttpHeaders(), HttpStatus.CONFLICT, request);
+    }
+
+    // A multipart body that cannot be parsed (no boundary, truncated parts) is the client's mistake.
+    // Left to the catch-all it was a 500, which counted toward HighErrorRate and the gateway's
+    // breaker as if the service were failing. Oversized uploads keep the parent class's 413: that
+    // more specific exception type wins over this one
+    @ExceptionHandler(MultipartException.class)
+    public ResponseEntity<Object> handleMalformedMultipart(MultipartException ex, WebRequest request) {
+        ProblemDetail body = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "Malformed multipart request");
+        return handleExceptionInternal(ex, body, new HttpHeaders(), HttpStatus.BAD_REQUEST, request);
     }
 
     // Anything else is a bug: log it in full, but never send internals to the client

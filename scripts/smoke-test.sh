@@ -4,8 +4,10 @@
 # likes, comments and counts, delete; then checks the events on Kafka (through the kafka container), that a redelivered event is
 # absorbed by every consumer, that a celebrity's posts reach feeds without fan-out (the compose stack
 # sets the celebrity threshold to 2 followers), that the request was traced end to end, that metrics
-# and dashboards are live, and finally that the rate limiter refuses a client that spends its bucket.
-# Each run makes 7 /auth calls; the gateway allows 10 per IP, refilling 10 a minute, so wait about
+# and dashboards are live, that the stack degrades and recovers when post-service is stopped (it stops
+# and starts the post-service container), and finally that the rate limiter refuses a client that
+# spends its bucket.
+# Each run makes 6 /auth calls; the gateway allows 10 per IP, refilling 10 a minute, so wait about
 # half a minute between runs.
 # Usage: scripts/smoke-test.sh [gateway-url]     (default http://localhost:8080)
 # Observability URLs default to the compose ports: PROMETHEUS_URL, JAEGER_URL, GRAFANA_URL
@@ -37,10 +39,6 @@ login() { call -X POST "$G/auth/login" -H 'Content-Type: application/json' \
 eventually() { local end=$((SECONDS + $1)); shift; until "$@"; do [ $SECONDS -ge $end ] && return 1; sleep 1; done; }
 # prom <PromQL>: the first result's value, or empty
 prom() { call -G "$PROM/api/v1/query" --data-urlencode "query=$1"; json "d['data']['result'][0]['value'][1] if d['data']['result'] else ''"; }
-
-# Warm-up: the gateway's circuit breaker times out after 1 s by default (fixed in Phase 9), which a
-# cold first registration can exceed even though it succeeds
-register "warm$S" > /dev/null
 
 A="alice$S"; B="bob$S"
 register "$A"; check "register alice -> 201" 201 "$STATUS"
@@ -116,6 +114,11 @@ eventually 30 unliked
 check "the unlike takes the count down and the like notification away (post.unliked)" "1 FOLLOW=1 LIKE=0 COMMENT=1" \
   "$(stats "$TB" "s['likeCount']") $(kinds)"
 check "bob no longer sees likedByMe" False "$(stats "$TB" "s['likedByMe']")"
+# feed_item <token> <post id> <expression over the item>: from that user's feed page
+feed_item() { call "$G/api/feed" -H "Authorization: Bearer $1"
+  json "next(((lambda i: $3)(i) for i in d['items'] if i['postId'] == '$2'), 'absent')"; }
+check "feed items carry the counts, as bob sees them (feed-service -> post-service)" "1 1 False" \
+  "$(feed_item "$TB" "$P2" "f\"{i['likeCount']} {i['commentCount']} {i['likedByMe']}\"")"
 
 follow_counts() { call "$G/api/follow/counts/$1" -H "Authorization: Bearer $TA"; json "f\"{d['followers']} {d['following']}\""; }
 counted() { [ "$(follow_counts "$A_ID")" = "1 0" ] && [ "$(follow_counts "$B_ID")" = "0 1" ]; }
@@ -227,6 +230,36 @@ eventually 45 exemplars; check "latency buckets carry trace-id exemplars (Grafan
 
 call "$GRAFANA/api/dashboards/uid/social-media-overview"; check "Grafana dashboard is provisioned" 200 "$STATUS"
 call "$GRAFANA/api/datasources/uid/prometheus/health"; check "Grafana reaches Prometheus" OK "$(json "d.get('status', '')")"
+
+# ---------- resilience: post-service goes down, and comes back ----------
+
+compose() { MSYS_NO_PATHCONV=1 docker compose -f "$COMPOSE_FILE" "$@"; }
+compose stop post-service > /dev/null 2>&1
+NO_COUNTS=$(feed_item "$TB" "$P2" "i['likeCount']")
+check "feed still loads without post-service, its items without counts" "200 None" "$STATUS $NO_COUNTS"
+
+# Each failed call counts toward the gateway's post-service breaker; after 10 (half of them failed) it
+# opens, and the gateway answers for post-service itself: 503 with Retry-After, without trying it
+post_status() { call "$G/api/posts/$P2" -H "Authorization: Bearer $TB" -D "$TMP/cb-headers"; }
+cb_header() { tr -d '\r' < "$TMP/cb-headers" | awk -F': ' -v h="$1" 'tolower($1) == h { print $2 }'; }
+post_status; check "a post read without post-service -> 503 from the gateway" 503 "$STATUS"
+for _ in $(seq 1 15); do post_status; [ -n "$(cb_header retry-after)" ] && break; done
+check "after repeated failures the breaker opens: 503 with Retry-After" "503 10" "$STATUS $(cb_header retry-after)"
+OPEN_TIME=$(curl -s -o /dev/null -w '%{time_total}' "$G/api/posts/$P2" -H "Authorization: Bearer $TB")
+check "while open, the gateway refuses at once (under 0.5 s)" yes \
+  "$("$PY" -c "print('yes' if $OPEN_TIME < 0.5 else '$OPEN_TIME s')")"
+
+compose start post-service > /dev/null 2>&1
+post_healthy() { [ "$(docker inspect -f '{{.State.Health.Status}}' "$(compose ps -q post-service)")" = healthy ]; }
+eventually 120 post_healthy; check "post-service is healthy again" yes "$(post_healthy && echo yes)"
+# After 10 s open the breaker lets 3 trial calls through; they succeed, and it closes
+post_back() { post_status; [ "$STATUS" = 200 ]; }
+eventually 60 post_back; check "the gateway breaker lets requests through again -> 200" 200 "$STATUS"
+counts_back() { [ "$(feed_item "$TB" "$P2" "i['likeCount']")" = 1 ]; }
+eventually 60 counts_back; check "feed items carry counts again" 1 "$(feed_item "$TB" "$P2" "i['likeCount']")"
+open_seen() { [ "$(prom 'max(max_over_time(resilience4j_circuitbreaker_state{application="api-gateway",name="post-service",state="open"}[10m]))')" = 1 ]; }
+eventually 30 open_seen; check "Prometheus recorded the open breaker (CircuitBreakerOpen alert's metric)" yes \
+  "$(open_seen && echo yes)"
 
 # ---------- rate limiting (last: it empties bob's bucket for this route group) ----------
 

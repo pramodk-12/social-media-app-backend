@@ -67,3 +67,22 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "feed-service is reading feeds from MongoDB only: Redis is unavailable"
+
+      # A service is failing or too slow, and callers have stopped calling it: requests to it are
+      # refused at once (gateway: 503 with Retry-After; feed-service: feeds without counts). Breakers
+      # flip to half-open for a few trial calls, so look at the last minute, not the instant
+      - alert: CircuitBreakerOpen
+        expr: max by (application, name) (max_over_time(resilience4j_circuitbreaker_state{state="open"}[1m])) == 1
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.application }} has stopped calling {{ $labels.name }}: its circuit breaker is open"
+
+      # Feeds still load, but without like and comment counts
+      - alert: FeedServedWithoutCounts
+        expr: |
+          sum(rate(feed_post_stats_total{outcome!="ok"}[5m])) / sum(rate(feed_post_stats_total[5m])) > 0.05
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of feed pages went out without counts: post-service is failing or slow"

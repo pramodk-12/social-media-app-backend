@@ -30,51 +30,129 @@ spring:
       # spring_cloud_gateway_requests_seconds: latency and status per route, as clients see it
       metrics:
         enabled: true
-      # Each service's base URL comes from *_SERVICE_URL (set by docker-compose); defaults suit a laptop
+      # Every call to a service is bounded. connect-timeout: how long to wait for a connection;
+      # response-timeout: how long to wait for the response to start. A route may set its own in
+      # metadata (milliseconds). When either runs out the client gets 504 and the route's
+      # circuit breaker counts a failure
+      httpclient:
+        connect-timeout: 1000
+        response-timeout: 3s
+
+      # Each service's base URL comes from *_SERVICE_URL (set by docker-compose); defaults suit a laptop.
+      # Every API route has a circuit breaker named after its service (settings under resilience4j
+      # below) whose fallback answers 503 or 504 itself (FallbackController). Routes that serve GETs
+      # also retry: see the Retry filters
       routes:
+        # BCrypt makes registration and login deliberately slow (about 100 ms each, more under load),
+        # so this route gets more time than the rest. No retry: both are POSTs
         - id: auth-service
           uri: ${AUTH_SERVICE_URL:http://localhost:8081}
           predicates:
             - Path=/auth/**
+          metadata:
+            response-timeout: 5000
           filters:
             - name: CircuitBreaker
               args:
-                name: authServiceCB
-                fallbackUri: forward:/fallback/auth
+                name: auth-service
+                fallbackUri: forward:/fallback/auth-service
 
         - id: user-service
           uri: ${USER_SERVICE_URL:http://localhost:8082}
           predicates:
             - Path=/api/users/**
+          filters:
+            - name: CircuitBreaker
+              args:
+                name: user-service
+                fallbackUri: forward:/fallback/user-service
+            - name: Retry
+              args: &retry-safe-reads
+                # Only reads are retried: a POST that timed out may have succeeded, and sending it
+                # again could post twice. Only failures that prove the service never saw the
+                # request are retried: it refused the connection, or said it is overloaded or
+                # restarting (502, 503). A 500 is a bug and fails the same way again; a timeout
+                # already cost the client the whole wait, and a retry would double it.
+                # At most 2 more tries, 50 ms then 100 ms apart, inside the circuit breaker (the
+                # filter listed first wraps the next), so one client request is one breaker call
+                # and an open breaker stops the retries too
+                retries: 2
+                methods: GET
+                statuses: BAD_GATEWAY,SERVICE_UNAVAILABLE
+                series: ""
+                exceptions: java.net.ConnectException
+                backoff:
+                  firstBackoff: 50ms
+                  maxBackoff: 500ms
+                  factor: 2
+                  basedOnPreviousValue: false
 
+        # Uploads write the image before answering, so posts get more time
         - id: post-service
           uri: ${POST_SERVICE_URL:http://localhost:8083}
           predicates:
             - Path=/api/posts/**
+          metadata:
+            response-timeout: 10000
           filters:
             - name: CircuitBreaker
               args:
-                name: postServiceCB
-                fallbackUri: forward:/fallback/post
+                name: post-service
+                fallbackUri: forward:/fallback/post-service
+            - name: Retry
+              args: *retry-safe-reads
 
-        # Public: image URLs point at the gateway, so services never need to be exposed directly
+        # Public: image URLs point at the gateway, so services never need to be exposed directly.
+        # The same breaker as the post-service route: it is the same service
         - id: post-images
           uri: ${POST_SERVICE_URL:http://localhost:8083}
           predicates:
             - Path=/images/**
+          metadata:
+            response-timeout: 10000
+          filters:
+            - name: CircuitBreaker
+              args:
+                name: post-service
+                fallbackUri: forward:/fallback/post-service
+            - name: Retry
+              args: *retry-safe-reads
 
         - id: follow-service
           uri: ${FOLLOW_SERVICE_URL:http://localhost:8084}
           predicates:
             - Path=/api/follow/**
+          filters:
+            - name: CircuitBreaker
+              args:
+                name: follow-service
+                fallbackUri: forward:/fallback/follow-service
+            - name: Retry
+              args: *retry-safe-reads
+
         - id: notification-service
           uri: ${NOTIFICATION_SERVICE_URL:http://localhost:8085}
           predicates:
             - Path=/api/notifications/**
+          filters:
+            - name: CircuitBreaker
+              args:
+                name: notification-service
+                fallbackUri: forward:/fallback/notification-service
+            - name: Retry
+              args: *retry-safe-reads
+
         - id: feed-service
           uri: ${FEED_SERVICE_URL:http://localhost:8086}
           predicates:
             - Path=/api/feed/**
+          filters:
+            - name: CircuitBreaker
+              args:
+                name: feed-service
+                fallbackUri: forward:/fallback/feed-service
+            - name: Retry
+              args: *retry-safe-reads
 
         # Each service's OpenAPI spec, proxied for the aggregated Swagger UI below
         - id: auth-service-docs
@@ -171,14 +249,61 @@ security:
     secret-key: ${JWT_SECRET}
     expiration-time: ${JWT_EXPIRATION_MS:3600000}
 
+# Circuit breakers, one per service (the CircuitBreaker filters above) plus one for Redis (the rate
+# limiter). Each watches its last 20 calls; once 10 have been seen, it opens when half of them failed
+# (an error or a timeout, not a 4xx or 5xx response: the service answered) or were slow. While open,
+# calls fail at once with 503 and Retry-After instead of waiting on a service that is down; after
+# 10 s, 3 trial calls decide whether it closes again
 resilience4j:
   circuitbreaker:
+    configs:
+      default:
+        slidingWindowType: COUNT_BASED
+        slidingWindowSize: 20
+        minimumNumberOfCalls: 10
+        failureRateThreshold: 50
+        # Slow is not yet failing, but it is how an overloaded service looks before it fails:
+        # opening on slowness sheds its load while it can still recover
+        slowCallDurationThreshold: 2s
+        slowCallRateThreshold: 50
+        waitDurationInOpenState: 10s
+        permittedNumberOfCallsInHalfOpenState: 3
     instances:
-      authServiceCB:
+      auth-service:
+        baseConfig: default
+        slowCallDurationThreshold: 3s
+      user-service:
+        baseConfig: default
+      post-service:
+        baseConfig: default
+        slowCallDurationThreshold: 5s
+      follow-service:
+        baseConfig: default
+      notification-service:
+        baseConfig: default
+      feed-service:
+        baseConfig: default
+      # Opens sooner (5 calls) and retries sooner (5 s): while it is open the limiter lets requests
+      # through without waiting. Only failures count, a call past gateway.rate-limit.redis-timeout
+      # among them: no slow-call rule, because a burst of traffic briefly slows Redis calls, and
+      # opening then would switch rate limiting off exactly when it is needed
+      redis:
+        baseConfig: default
         slidingWindowSize: 10
-        failureRateThreshold: 50
-        waitDurationInOpenState: 10s
-      postServiceCB:
-        slidingWindowSize: 10
-        failureRateThreshold: 50
-        waitDurationInOpenState: 10s
+        minimumNumberOfCalls: 5
+        slowCallRateThreshold: 100
+        slowCallDurationThreshold: 300ms
+        waitDurationInOpenState: 5s
+
+  # Spring Cloud CircuitBreaker also gives each breaker a time limit, 1 s by default: a slow but
+  # successful registration came back as an error. Each is now set just above its route's
+  # response-timeout, so the route's own timeout fires first and this is only a backstop
+  timelimiter:
+    configs:
+      default:
+        timeoutDuration: 4s
+    instances:
+      auth-service:
+        timeoutDuration: 6s
+      post-service:
+        timeoutDuration: 11s

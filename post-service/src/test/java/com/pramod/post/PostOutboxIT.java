@@ -208,6 +208,20 @@ class PostOutboxIT {
         assertThat(missing.getBody().get("traceId").asText()).isEqualTo(traceId);
     }
 
+    /** An upload cut off mid-part (a dropped connection, a broken client) is not a server error: 400, not 500. */
+    @Test
+    void aTruncatedMultipartBody_isABadRequest() {
+        HttpHeaders headers = identity(unique("author"));
+        headers.set(HttpHeaders.CONTENT_TYPE, "multipart/form-data; boundary=cut");
+        String truncated = "--cut\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\nno closing boundary";
+
+        ResponseEntity<JsonNode> response = http.postForEntity("/api/posts",
+                new HttpEntity<>(truncated.getBytes(StandardCharsets.UTF_8), headers), JsonNode.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody().toString()).contains("Malformed multipart request");
+    }
+
     @Test
     void prometheusEndpoint_exposesTheOutboxMetrics() {
         String author = unique("metrics");

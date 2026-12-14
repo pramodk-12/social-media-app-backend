@@ -1,5 +1,6 @@
 package com.pramod.feed.graph;
 
+import com.pramod.feed.cache.RedisBreaker;
 import com.pramod.common.time.Timestamps;
 import com.pramod.feed.config.FeedProperties;
 import com.pramod.feed.entities.Author;
@@ -53,9 +54,11 @@ public class Celebrities {
     private final FeedProperties properties;
     private final Counter promotions;
     private final MeterRegistry meterRegistry;
+    private final RedisBreaker redisBreaker;
 
     public Celebrities(MongoOperations mongo, StringRedisTemplate redis, FeedProperties properties,
-                       MeterRegistry meterRegistry) {
+                       MeterRegistry meterRegistry, RedisBreaker redisBreaker) {
+        this.redisBreaker = redisBreaker;
         this.mongo = mongo;
         this.redis = redis;
         this.properties = properties;
@@ -107,9 +110,9 @@ public class Celebrities {
     public List<String> followedBy(String userId) {
         List<String> versions;
         try {
-            versions = redis.opsForValue().multiGet(List.of(GLOBAL_VERSION, userVersionKey(userId), followedKey(userId)));
+            versions = redisBreaker.call(() -> redis.opsForValue().multiGet(List.of(GLOBAL_VERSION, userVersionKey(userId), followedKey(userId))));
         } catch (DataAccessException e) {
-            log.warn("Celebrity cache unavailable, reading MongoDB: {}", e.toString());
+            RedisBreaker.logFailure(log, "Celebrity cache unavailable, reading MongoDB", e);
             return fromMongo(userId);
         }
         String current = version(versions.get(0)) + "|" + version(versions.get(1)) + "|";
@@ -120,9 +123,9 @@ public class Celebrities {
 
         List<String> celebrities = fromMongo(userId);
         try {
-            redis.opsForValue().set(followedKey(userId), current + String.join(",", celebrities), properties.celebritiesTtl());
+            redisBreaker.run(() -> redis.opsForValue().set(followedKey(userId), current + String.join(",", celebrities), properties.celebritiesTtl()));
         } catch (DataAccessException e) {
-            log.warn("Could not cache the celebrities followed by {}: {}", userId, e.toString());
+            RedisBreaker.logFailure(log, "Could not cache the celebrities followed by " + userId, e);
         }
         return celebrities;
     }

@@ -4,6 +4,9 @@ import com.pramod.common.security.GatewayHeaders;
 import com.pramod.gateway.ratelimit.RateLimitProperties;
 import com.pramod.gateway.ratelimit.TokenBucket;
 import com.pramod.gateway.web.ProblemResponseWriter;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
+import io.github.resilience4j.reactor.circuitbreaker.operator.CircuitBreakerOperator;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import lombok.RequiredArgsConstructor;
@@ -30,6 +33,10 @@ import java.util.Optional;
  * the RateLimiterFailingOpen alert watches. Failing closed would turn a cache outage into a full API
  * outage, for the sake of a protection that matters only under abuse. For the same reason Redis is
  * not part of the gateway's readiness check.
+ * <p>
+ * <b>Stops asking a Redis that is down.</b> The timeout alone would still cost every request up to
+ * 300 ms while Redis is unreachable. The "redis" circuit breaker notices after a few failed (or timed
+ * out) calls and then fails open at once, without calling Redis, until a trial call finds it back.
  */
 @Slf4j
 @Component
@@ -45,6 +52,7 @@ public class RateLimiterFilter implements GlobalFilter, Ordered {
     private final RateLimitProperties properties;
     private final ProblemResponseWriter problemWriter;
     private final MeterRegistry meterRegistry;
+    private final CircuitBreakerRegistry circuitBreakers;
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
@@ -59,9 +67,14 @@ public class RateLimiterFilter implements GlobalFilter, Ordered {
 
         return tokenBucket.take(key, limit)
                 .timeout(properties.redisTimeout())
+                // Outside the timeout, so the breaker counts a timeout as a failed call
+                .transformDeferred(CircuitBreakerOperator.of(circuitBreakers.circuitBreaker("redis")))
                 .map(Optional::of)
                 .onErrorResume(e -> {
-                    log.warn("Rate limiter unavailable, letting the request through: {}", e.toString());
+                    // An open breaker is expected while Redis is down: one warning per request would flood the log
+                    if (!(e instanceof CallNotPermittedException)) {
+                        log.warn("Rate limiter unavailable, letting the request through: {}", e.toString());
+                    }
                     return Mono.just(Optional.empty());
                 })
                 .flatMap(decision -> {

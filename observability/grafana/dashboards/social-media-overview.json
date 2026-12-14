@@ -1010,6 +1010,183 @@
       ]
     },
     {
+      "id": 25,
+      "type": "row",
+      "title": "Resilience: circuit breakers and fallbacks",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 48
+      },
+      "panels": []
+    },
+    {
+      "id": 26,
+      "type": "timeseries",
+      "title": "Circuit breakers not closed",
+      "description": "1 while a breaker is open (calls refused at once) or half-open (a few trial calls). Gateway breakers are named after the service they guard; feed-service has post-service and redis; the gateway's redis breaker guards the rate limiter",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 49
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "max by (application, name, state) (resilience4j_circuitbreaker_state{state!=\"closed\"}) > 0",
+          "legendFormat": "{{application}} → {{name}} {{state}}",
+          "exemplar": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 27,
+      "type": "timeseries",
+      "title": "Breaker failure and slow-call rates",
+      "description": "Share of the last calls each breaker counted that failed, or took longer than its slow-call threshold. At 50% either opens the breaker. Hidden until a breaker has seen its minimum number of calls",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 49
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "max by (application, name) (resilience4j_circuitbreaker_failure_rate) >= 0",
+          "legendFormat": "{{application}} → {{name}} failed",
+          "exemplar": false,
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "B",
+          "expr": "max by (application, name) (resilience4j_circuitbreaker_slow_call_rate) >= 0",
+          "legendFormat": "{{application}} → {{name}} slow",
+          "exemplar": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 28,
+      "type": "timeseries",
+      "title": "Feed counts from post-service",
+      "description": "Calls feed-service made for a feed page's like and comment counts. Anything but ok served the page without counts: timeout, server_error, unreachable (post-service failed); breaker_open, bulkhead_full (feed-service protecting itself)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 49
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum by (outcome) (rate(feed_post_stats_total[$__rate_interval]))",
+          "legendFormat": "{{outcome}}",
+          "exemplar": false,
+          "range": true
+        }
+      ]
+    },
+    {
       "id": 18,
       "type": "row",
       "title": "JVM",
@@ -1018,7 +1195,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 48
+        "y": 57
       },
       "panels": []
     },
@@ -1035,7 +1212,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 49
+        "y": 58
       },
       "fieldConfig": {
         "defaults": {
@@ -1086,7 +1263,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 49
+        "y": 58
       },
       "fieldConfig": {
         "defaults": {

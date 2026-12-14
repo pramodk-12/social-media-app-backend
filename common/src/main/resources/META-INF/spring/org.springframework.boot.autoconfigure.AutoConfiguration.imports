@@ -2,3 +2,4 @@ com.pramod.common.web.CommonWebAutoConfiguration
 com.pramod.common.events.EventTopicsAutoConfiguration
 com.pramod.common.outbox.OutboxAutoConfiguration
 com.pramod.common.consumer.EventConsumerAutoConfiguration
+com.pramod.common.mongo.MongoTimeoutsAutoConfiguration
