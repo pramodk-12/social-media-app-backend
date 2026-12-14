@@ -91,8 +91,14 @@ services:
       retries: 30
       start_period: 15s
 
+  # A cache only: every service can rebuild what it keeps here, from MongoDB. So no snapshots: after a
+  # restart Redis comes back empty and is refilled. A snapshot would bring back timelines marked
+  # complete but missing every post fanned out since it was taken, and they would stay that way until
+  # they expired. Under memory pressure it evicts least-recently-used keys among those with an expiry;
+  # everything but the celebrity version counter has one.
   redis:
     image: redis:8.2-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "volatile-lru"]
     ports:
       - "${REDIS_PORT:-6379}:6379"
     healthcheck:
@@ -160,6 +166,14 @@ services:
       <<: [*kafka-env, *observability-env]
       SERVER_PORT: 8086
       SPRING_DATA_MONGODB_URI: mongodb://mongo:27017/feeddb?directConnection=true
+      SPRING_DATA_REDIS_HOST: redis
+      # 10,000 in production (application.properties). Low here, so a local stack, and the smoke
+      # test, exercise both fan-out on write and fan-out on read with a handful of users
+      FEED_CELEBRITYTHRESHOLD: ${FEED_CELEBRITY_THRESHOLD:-2}
+    depends_on:
+      mongo: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+      redis: { condition: service_healthy }
 
   # The only service published on the host
   api-gateway:

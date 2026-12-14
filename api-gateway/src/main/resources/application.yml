@@ -18,6 +18,13 @@ spring:
   codec:
     max-in-memory-size: 10MB
 
+  # Fail fast: the rate limiter lets requests through when Redis is unavailable (see
+  # RateLimiterFilter), so a command left hanging would only add its wait to every request
+  data:
+    redis:
+      timeout: 250ms
+      connect-timeout: 250ms
+
   cloud:
     gateway:
       # spring_cloud_gateway_requests_seconds: latency and status per route, as clients see it
@@ -116,7 +123,9 @@ management:
     health:
       group:
         readiness:
-          include: readinessState,redis
+          # Not redis: the gateway serves requests without it (the rate limiter fails open), so a
+          # Redis outage must not take every gateway replica out of the load balancer
+          include: readinessState
   metrics:
     distribution:
       percentiles-histogram:
@@ -143,6 +152,18 @@ logging:
   level:
     org.springframework.cloud.gateway: DEBUG
 
+
+# One token bucket per client and route group (RateLimitProperties). The same averages as the
+# fixed windows these replace, but a burst is capped at capacity and the bucket refills smoothly
+gateway:
+  rate-limit:
+    redis-timeout: 300ms
+    auth:
+      capacity: 10
+      refill-per-minute: 10
+    api:
+      capacity: 100
+      refill-per-minute: 100
 
 security:
   jwt:

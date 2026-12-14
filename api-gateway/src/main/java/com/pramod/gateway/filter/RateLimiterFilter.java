@@ -1,60 +1,100 @@
 package com.pramod.gateway.filter;
 
 import com.pramod.common.security.GatewayHeaders;
+import com.pramod.gateway.ratelimit.RateLimitProperties;
+import com.pramod.gateway.ratelimit.TokenBucket;
 import com.pramod.gateway.web.ProblemResponseWriter;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
 import org.springframework.core.Ordered;
-import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
 import java.net.InetSocketAddress;
-import java.time.Duration;
+import java.util.Optional;
 
 /**
- * Fixed-window rate limiter.
+ * Token-bucket rate limiter (see {@link TokenBucket}).
  * /auth/** is limited per IP (brute-force protection); everything else per user and route group.
+ * <p>
+ * <b>Fails open.</b> If Redis is down or slower than gateway.rate-limit.redis-timeout, the request
+ * goes through unlimited and gateway_ratelimit_requests_total{outcome="fail_open"} counts it, which
+ * the RateLimiterFailingOpen alert watches. Failing closed would turn a cache outage into a full API
+ * outage, for the sake of a protection that matters only under abuse. For the same reason Redis is
+ * not part of the gateway's readiness check.
  */
+@Slf4j
 @Component
 @RequiredArgsConstructor
+@EnableConfigurationProperties(RateLimitProperties.class)
 public class RateLimiterFilter implements GlobalFilter, Ordered {
 
-    private final ReactiveStringRedisTemplate redisTemplate;
-    private final ProblemResponseWriter problemWriter;
+    // The IETF RateLimit header fields draft, as most APIs still send them
+    static final String LIMIT_HEADER = "RateLimit-Limit";
+    static final String REMAINING_HEADER = "RateLimit-Remaining";
 
-    private static final int AUTH_LIMIT = 10;
-    private static final int API_LIMIT = 100;
-    private static final int WINDOW = 60;
+    private final TokenBucket tokenBucket;
+    private final RateLimitProperties properties;
+    private final ProblemResponseWriter problemWriter;
+    private final MeterRegistry meterRegistry;
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
         String path = exchange.getRequest().getURI().getPath();
-        boolean isAuthRoute = path.startsWith("/auth/");
+        RateLimitProperties.Limit limit = path.startsWith("/auth/") ? properties.auth() : properties.api();
 
         // Trusted: JwtAuthFilter runs first and replaces any client-supplied value
         String userId = exchange.getRequest().getHeaders().getFirst(GatewayHeaders.USER_ID);
         String client = userId != null ? "user:" + userId : "ip:" + clientIp(exchange);
+        String group = routeGroup(path);
+        String key = "rate_limit:" + group + ":" + client;
 
-        String key = "rate_limit:" + routeGroup(path) + ":" + client;
-        int limit = isAuthRoute ? AUTH_LIMIT : API_LIMIT;
-
-        return redisTemplate.opsForValue().increment(key)
-                .flatMap(count -> {
-                    if(count == 1) {
-                        return redisTemplate.expire(key, Duration.ofSeconds(WINDOW))
-                                .then(chain.filter(exchange));
+        return tokenBucket.take(key, limit)
+                .timeout(properties.redisTimeout())
+                .map(Optional::of)
+                .onErrorResume(e -> {
+                    log.warn("Rate limiter unavailable, letting the request through: {}", e.toString());
+                    return Mono.just(Optional.empty());
+                })
+                .flatMap(decision -> {
+                    if (decision.isEmpty()) {
+                        count(group, "fail_open");
+                        return chain.filter(exchange);
                     }
-                    if(count > limit) {
-                        return problemWriter.write(exchange, HttpStatus.TOO_MANY_REQUESTS,
-                                "Rate limit exceeded. Please retry later.");
-                    }
-
-                    return chain.filter(exchange);
+                    return apply(exchange, chain, decision.get(), limit, group);
                 });
+    }
+
+    private Mono<Void> apply(ServerWebExchange exchange, GatewayFilterChain chain,
+                             TokenBucket.Decision decision, RateLimitProperties.Limit limit, String group) {
+        HttpHeaders headers = exchange.getResponse().getHeaders();
+        headers.set(LIMIT_HEADER, String.valueOf(limit.capacity()));
+        headers.set(REMAINING_HEADER, String.valueOf(decision.remaining()));
+        if (decision.allowed()) {
+            count(group, "allowed");
+            return chain.filter(exchange);
+        }
+        count(group, "limited");
+        // Whole seconds, rounded up: retrying when told never arrives before a token does
+        headers.set(HttpHeaders.RETRY_AFTER, String.valueOf(Math.max(1, (decision.waitMillis() + 999) / 1000)));
+        return problemWriter.write(exchange, HttpStatus.TOO_MANY_REQUESTS, "Rate limit exceeded. Please retry later.");
+    }
+
+    private void count(String group, String outcome) {
+        Counter.builder("gateway.ratelimit.requests")
+                .description("Requests seen by the rate limiter: allowed, limited (429), or let through unchecked because Redis was unavailable (fail_open)")
+                .tag("group", group)
+                .tag("outcome", outcome)
+                .register(meterRegistry)
+                .increment();
     }
 
     @Override
@@ -63,7 +103,7 @@ public class RateLimiterFilter implements GlobalFilter, Ordered {
     }
 
     // "/api/posts/123" -> "api/posts", "/auth/login" -> "auth"
-    private String routeGroup(String path) {
+    static String routeGroup(String path) {
         String[] segments = path.split("/");
         if (segments.length < 2) {
             return "root";
@@ -81,5 +121,4 @@ public class RateLimiterFilter implements GlobalFilter, Ordered {
         }
         return remoteAddress.getAddress().getHostAddress();
     }
-
 }

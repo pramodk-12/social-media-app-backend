@@ -2,8 +2,11 @@
 # Smoke test for the running stack (docker compose up -d --wait), through the gateway only.
 # One user journey across every service: register, login, profile, follow, post, feed, notifications,
 # likes, comments and counts, delete; then checks the events on Kafka (through the kafka container), that a redelivered event is
-# absorbed by every consumer, that the request was traced end to end, and that metrics and
-# dashboards are live.
+# absorbed by every consumer, that a celebrity's posts reach feeds without fan-out (the compose stack
+# sets the celebrity threshold to 2 followers), that the request was traced end to end, that metrics
+# and dashboards are live, and finally that the rate limiter refuses a client that spends its bucket.
+# Each run makes 7 /auth calls; the gateway allows 10 per IP, refilling 10 a minute, so wait about
+# half a minute between runs.
 # Usage: scripts/smoke-test.sh [gateway-url]     (default http://localhost:8080)
 # Observability URLs default to the compose ports: PROMETHEUS_URL, JAEGER_URL, GRAFANA_URL
 set -uo pipefail
@@ -157,6 +160,32 @@ call "$G/api/notifications" -H "Authorization: Bearer $TA"
 check "alice still has exactly one follow notification" 1 "$(json "sum(1 for i in d['items'] if i['type'] == 'FOLLOW')")"
 check "and still exactly one follower: the counter applied the event once" "1 0" "$(follow_counts "$A_ID")"
 
+# ---------- hybrid fan-out: a celebrity's posts are read, not copied ----------
+
+# Carol is alice's second follower: at the compose stack's threshold of 2, alice's next post makes her
+# a celebrity, so it is written once, to her own timeline, and merged into each follower's feed on read
+C="carol$S"
+register "$C"; check "register carol -> 201" 201 "$STATUS"
+TC=$(login "$C"); eventually 30 profile_ready "$TC"
+call -X POST "$G/api/follow/$A_ID" -H "Authorization: Bearer $TC"; check "carol follows alice -> 204" 204 "$STATUS"
+sleep 3 # let feed-service record the follower before alice posts
+celeb_count() { local v; v=$(prom 'sum(feed_celebrity_posts_total)'); echo "${v:-0}"; }
+CELEB_BEFORE=$(celeb_count)
+call -X POST "$G/api/posts" -H "Authorization: Bearer $TA" -F "image=@$IMG;type=image/png" --form-string "caption=famous $S"
+P3=$(json "d['id']")
+# feed_ids <token>: the post ids in that user's feed, space separated
+feed_ids() { call "$G/api/feed" -H "Authorization: Bearer $1"; json "' '.join(i['postId'] for i in d['items'])"; }
+star_in_feeds() { [[ " $(feed_ids "$TB") " == *" $P3 "* && " $(feed_ids "$TC") " == *" $P3 "* ]]; }
+eventually 30 star_in_feeds; check "alice's post as a celebrity reaches bob's and carol's feeds" yes "$(star_in_feeds && echo yes)"
+check "carol, who followed after it was posted, also sees alice's earlier post (fan-out on read)" yes \
+  "$([[ " $(feed_ids "$TC") " == *" $P2 "* ]] && echo yes)"
+not_copied() { "$PY" -c "import sys; sys.exit(0 if float('$(celeb_count)') > float('$CELEB_BEFORE') else 1)"; }
+eventually 45 not_copied; check "feed-service counted it as a celebrity post, not fanned out (feed_celebrity_posts_total)" yes \
+  "$(not_copied && echo yes)"
+cached_reads() { [ -n "$(prom 'sum(feed_timeline_reads_total{source="cache"}) > 0')" ]; }
+eventually 45 cached_reads; check "feed pages are served from Redis (feed_timeline_reads_total{source=\"cache\"})" yes \
+  "$(cached_reads && echo yes)"
+
 # Every consuming service parks what it cannot process, and can replay it from its management port
 dlq_services() { prom 'count(count by (application) (kafka_dlq_records_total))'; }
 dlq_ready() { [ "$(dlq_services)" = 5 ]; }
@@ -198,6 +227,28 @@ eventually 45 exemplars; check "latency buckets carry trace-id exemplars (Grafan
 
 call "$GRAFANA/api/dashboards/uid/social-media-overview"; check "Grafana dashboard is provisioned" 200 "$STATUS"
 call "$GRAFANA/api/datasources/uid/prometheus/health"; check "Grafana reaches Prometheus" OK "$(json "d.get('status', '')")"
+
+# ---------- rate limiting (last: it empties bob's bucket for this route group) ----------
+
+# header <name>: a header of the last response saved in $TMP/rl-headers
+header() { tr -d '\r' < "$TMP/rl-headers" | awk -F': ' -v h="$(echo "$1" | tr 'A-Z' 'a-z')" 'tolower($1) == h { print $2 }'; }
+call "$G/api/follow/counts/$A_ID" -H "Authorization: Bearer $TB" -D "$TMP/rl-headers"
+check "responses carry the client's limit (RateLimit-Limit)" 100 "$(header RateLimit-Limit)"
+FIRST_LEFT=$(header RateLimit-Remaining)
+ALLOWED=1; RL_START=$SECONDS
+for _ in $(seq 1 150); do
+  call "$G/api/follow/counts/$A_ID" -H "Authorization: Bearer $TB" -D "$TMP/rl-headers"
+  [ "$STATUS" = 429 ] && break
+  ALLOWED=$((ALLOWED + 1))
+done
+check "bob, spending his bucket, is refused with 429" 429 "$STATUS"
+check "the refusal says when to retry (Retry-After, in seconds)" yes "$([ "$(header Retry-After)" -ge 1 ] 2>/dev/null && echo yes)"
+# The bucket refills 100 a minute while the loop runs: allow for what came back in that time
+REFILLED=$(( (SECONDS - RL_START + 1) * 100 / 60 + 1 ))
+check "bob got the tokens he had left, plus only what refilled meanwhile" yes \
+  "$([ "$ALLOWED" -ge $((FIRST_LEFT + 1)) ] && [ "$ALLOWED" -le $((FIRST_LEFT + 1 + REFILLED)) ] && echo yes)"
+call "$G/api/follow/counts/$A_ID" -H "Authorization: Bearer $TA"
+check "alice, on the same route, is not affected by bob's bucket" 200 "$STATUS"
 
 echo; echo "Smoke test: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

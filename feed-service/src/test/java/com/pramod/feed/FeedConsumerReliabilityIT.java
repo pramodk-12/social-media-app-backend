@@ -9,9 +9,10 @@ import com.pramod.common.events.PostCreatedEvent;
 import com.pramod.common.events.PostDeletedEvent;
 import com.pramod.common.events.Topics;
 import com.pramod.feed.entities.FeedEntity;
-import com.pramod.feed.entities.FollowCache;
+import com.pramod.feed.entities.FollowEdge;
 import com.pramod.feed.services.FeedService;
 import com.pramod.testsupport.KafkaTopicReader;
+import com.pramod.testsupport.RedisTestcontainersConfiguration;
 import com.pramod.testsupport.TestcontainersConfiguration;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -27,6 +28,7 @@ import org.springframework.boot.test.autoconfigure.actuate.observability.AutoCon
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.context.annotation.Import;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.KafkaHeaders;
@@ -54,7 +56,8 @@ import static org.springframework.data.mongodb.core.query.Query.query;
  */
 @AutoConfigureObservability
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@Import(TestcontainersConfiguration.class)
+@Import({TestcontainersConfiguration.class, RedisTestcontainersConfiguration.class})
+@TestPropertySource(locations = "classpath:feed-test.properties")
 class FeedConsumerReliabilityIT {
 
     private static final Duration EVENTUALLY = Duration.ofSeconds(30);
@@ -104,7 +107,8 @@ class FeedConsumerReliabilityIT {
 
     /**
      * What Kafka's per-key ordering does not cover: during a rebalance two consumers can briefly work
-     * on one partition. Read-modify-save lost followers here; atomic $addToSet keeps every one.
+     * on one partition. Read-modify-save lost followers here once; a row per follow, upserted, keeps
+     * every one.
      */
     @Test
     void concurrentFollowsOfOneAuthor_keepEveryFollower() throws Exception {
@@ -121,8 +125,8 @@ class FeedConsumerReliabilityIT {
             }
         }
 
+        // One row per follow, each exactly once: the unique (author, follower) index absorbs any repeat
         assertThat(followers(author)).containsExactlyInAnyOrderElementsOf(fans);
-        assertThat(mongo.count(query(where("userId").is(author)), FollowCache.class)).isEqualTo(1);
     }
 
     @Test
@@ -247,8 +251,7 @@ class FeedConsumerReliabilityIT {
     }
 
     private List<String> followers(String author) {
-        FollowCache cache = mongo.findOne(query(where("userId").is(author)), FollowCache.class);
-        return cache == null ? List.of() : cache.getFollowers();
+        return mongo.find(query(where("authorId").is(author)), FollowEdge.class).stream().map(FollowEdge::getFollowerId).toList();
     }
 
     private KafkaProducer<String, String> rawProducer() {

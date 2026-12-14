@@ -1,6 +1,5 @@
 package com.pramod.feed.entities;
 
-import com.pramod.common.pagination.TimeOrdered;
 import lombok.Data;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.mongodb.core.index.CompoundIndex;
@@ -10,10 +9,16 @@ import org.springframework.data.mongodb.core.mapping.Document;
 import java.time.Instant;
 
 /**
- * One post in one follower's precomputed (fan-out-on-write) timeline.
+ * One post in one follower's precomputed (fan-out-on-write) timeline: the durable copy of the
+ * timeline that Redis caches (see TimelineCache).
+ * <p>
+ * Ids only. Until Phase 8 every row also carried the caption, so a post with 10,000 followers wrote
+ * its caption 10,000 times; the post's content is now stored once, in {@link FeedPost}. Rows written
+ * before then still hold a caption, which PostBodies reads once to fill in a missing FeedPost.
  * <ul>
- *   <li>{@code user_newest_first} matches the only read, "my feed, newest first", so a page is a
- *       bounded index range scan however long the timeline grows.</li>
+ *   <li>{@code user_newest_first_by_post} matches the read, "my feed, newest first". Ties on createdAt
+ *       are broken by postId, not by the row's own id, so a page cursor means the same position here
+ *       as in Redis and in a celebrity's timeline, which the feed is merged with.</li>
  *   <li>{@code one_copy_per_feed} makes a post appear at most once in a feed, so a redelivered
  *       post.created is absorbed instead of duplicating every follower's copy. With postId first it
  *       also serves post.deleted, which removes one post from every feed.</li>
@@ -21,11 +26,11 @@ import java.time.Instant;
  */
 @Document(collection = "feeds")
 @CompoundIndexes({
-        @CompoundIndex(name = "user_newest_first", def = "{'userId': 1, 'createdAt': -1, '_id': -1}"),
+        @CompoundIndex(name = "user_newest_first_by_post", def = "{'userId': 1, 'createdAt': -1, 'postId': -1}"),
         @CompoundIndex(name = "one_copy_per_feed", def = "{'postId': 1, 'userId': 1}", unique = true)
 })
 @Data
-public class FeedEntity implements TimeOrdered {
+public class FeedEntity {
 
     @Id
     private String id;
@@ -33,6 +38,5 @@ public class FeedEntity implements TimeOrdered {
     private String userId;     // whose feed
     private String postId;
     private String authorId;
-    private String caption;
     private Instant createdAt; // when the post was created, so the feed is in post order
 }

@@ -7,8 +7,9 @@ import com.pramod.common.events.PostDeletedEvent;
 import com.pramod.common.events.Topics;
 import com.pramod.common.security.GatewayHeaders;
 import com.pramod.feed.entities.FeedEntity;
-import com.pramod.feed.entities.FollowCache;
+import com.pramod.feed.entities.FollowEdge;
 import com.pramod.testsupport.KafkaTopicReader;
+import com.pramod.testsupport.RedisTestcontainersConfiguration;
 import com.pramod.testsupport.TestcontainersConfiguration;
 import org.bson.types.ObjectId;
 import org.junit.jupiter.api.Test;
@@ -17,6 +18,7 @@ import org.springframework.boot.test.autoconfigure.actuate.observability.AutoCon
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.context.annotation.Import;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -42,7 +44,8 @@ import static org.springframework.data.mongodb.core.query.Query.query;
  */
 @AutoConfigureObservability
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@Import(TestcontainersConfiguration.class)
+@Import({TestcontainersConfiguration.class, RedisTestcontainersConfiguration.class})
+@TestPropertySource(locations = "classpath:feed-test.properties")
 class FeedFanOutIT {
 
     private static final Duration EVENTUALLY = Duration.ofSeconds(30);
@@ -131,8 +134,7 @@ class FeedFanOutIT {
     }
 
     private java.util.List<String> followers(String author) {
-        FollowCache cache = mongo.findOne(query(where("userId").is(author)), FollowCache.class);
-        return cache == null ? java.util.List.of() : cache.getFollowers();
+        return mongo.find(query(where("authorId").is(author)), FollowEdge.class).stream().map(FollowEdge::getFollowerId).toList();
     }
 
     /** What the gateway would forward after validating the caller's JWT. */

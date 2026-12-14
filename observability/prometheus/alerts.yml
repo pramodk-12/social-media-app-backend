@@ -51,3 +51,19 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "{{ $labels.application }} dead-lettered events from {{ $labels.topic }}"
+
+      # Redis is down or slow, and the gateway is serving without rate limits (it fails open)
+      - alert: RateLimiterFailingOpen
+        expr: sum(increase(gateway_ratelimit_requests_total{outcome="fail_open"}[5m])) > 0
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "The gateway let {{ $value }} requests through unchecked in 5 minutes: rate limiting is off"
+
+      # Feeds still work, from MongoDB alone, but every read now costs what the cache was saving
+      - alert: FeedCacheDown
+        expr: sum(increase(feed_timeline_reads_total{source="cache_down"}[5m])) > 0
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "feed-service is reading feeds from MongoDB only: Redis is unavailable"

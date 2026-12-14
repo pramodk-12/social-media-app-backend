@@ -672,7 +672,7 @@
       "id": 15,
       "type": "timeseries",
       "title": "Fan-out size per post",
-      "description": "Feeds a new post was copied into. Large values are the celebrity problem Phase 8 addresses",
+      "description": "Feeds a new post was copied into. Capped by feed.celebrity-threshold since Phase 8: above it, posts are not copied but read from the author's timeline",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -844,6 +844,172 @@
       ]
     },
     {
+      "id": 21,
+      "type": "row",
+      "title": "Redis: rate limiting and feed caches",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 39
+      },
+      "panels": []
+    },
+    {
+      "id": 22,
+      "type": "timeseries",
+      "title": "Rate limiter decisions",
+      "description": "Requests allowed, refused with 429, or let through unchecked because Redis was unavailable (fail_open: the RateLimiterFailingOpen alert)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 40
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum by (outcome) (rate(gateway_ratelimit_requests_total[$__rate_interval]))",
+          "legendFormat": "{{outcome}}",
+          "exemplar": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "Feed timeline reads by source",
+      "description": "Where feed pages came from: cache (Redis), rebuild (Redis had no complete copy), database (past what Redis keeps), cache_down (Redis failed)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 40
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum by (source) (rate(feed_timeline_reads_total[$__rate_interval]))",
+          "legendFormat": "{{source}}",
+          "exemplar": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "type": "timeseries",
+      "title": "Post cache hit ratio",
+      "description": "Share of feed posts whose content came from Redis rather than MongoDB",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 40
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum(rate(feed_post_cache_lookups_total{result=\"hit\"}[$__rate_interval])) / sum(rate(feed_post_cache_lookups_total[$__rate_interval]))",
+          "legendFormat": "hit ratio",
+          "exemplar": false,
+          "range": true
+        }
+      ]
+    },
+    {
       "id": 18,
       "type": "row",
       "title": "JVM",
@@ -852,7 +1018,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 39
+        "y": 48
       },
       "panels": []
     },
@@ -869,7 +1035,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 40
+        "y": 49
       },
       "fieldConfig": {
         "defaults": {
@@ -920,7 +1086,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 40
+        "y": 49
       },
       "fieldConfig": {
         "defaults": {
