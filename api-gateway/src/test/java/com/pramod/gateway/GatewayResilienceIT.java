@@ -1,6 +1,5 @@
 package com.pramod.gateway;
 
-import com.pramod.common.security.JwtTokenUtil;
 import com.pramod.testsupport.RedisTestcontainersConfiguration;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
@@ -34,10 +33,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Import(RedisTestcontainersConfiguration.class)
 class GatewayResilienceIT {
 
+    private static final TestTokens TOKENS = new TestTokens();
+
     @LocalServerPort
     private int port;
-    @Autowired
-    private JwtTokenUtil jwt;
     @Autowired
     private CircuitBreakerRegistry circuitBreakers;
 
@@ -48,7 +47,7 @@ class GatewayResilienceIT {
             registry.add(service + "_SERVICE_URL", () -> url);
         }
         registry.add("FEED_SERVICE_URL", ScriptedBackend::unreachableUrl);
-        registry.add("security.jwt.secret-key", RateLimiterIT::randomSecret);
+        TOKENS.register(registry);
     }
 
     /** Spring Cloud's default 1-second time limit turned this successful registration into an error. */
@@ -131,6 +130,6 @@ class GatewayResilienceIT {
 
     private String bearer() {
         String userId = UUID.randomUUID().toString();
-        return "Bearer " + jwt.generateToken("user-" + userId, userId);
+        return TOKENS.bearer(userId);
     }
 }

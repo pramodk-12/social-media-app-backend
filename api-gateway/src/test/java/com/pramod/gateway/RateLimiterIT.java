@@ -1,6 +1,5 @@
 package com.pramod.gateway;
 
-import com.pramod.common.security.JwtTokenUtil;
 import com.pramod.gateway.ratelimit.RateLimitProperties;
 import com.pramod.gateway.ratelimit.TokenBucket;
 import com.pramod.testsupport.RedisTestcontainersConfiguration;
@@ -20,7 +19,6 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.time.Duration;
-import java.util.Base64;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Function;
@@ -42,10 +40,10 @@ import static org.awaitility.Awaitility.await;
 @Import(RedisTestcontainersConfiguration.class)
 class RateLimiterIT {
 
+    private static final TestTokens TOKENS = new TestTokens();
+
     @LocalServerPort
     private int port;
-    @Autowired
-    private JwtTokenUtil jwt;
     @Autowired
     private TokenBucket tokenBucket;
     @Autowired
@@ -54,7 +52,7 @@ class RateLimiterIT {
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
         StubBackend.route(registry);
-        registry.add("security.jwt.secret-key", RateLimiterIT::randomSecret);
+        TOKENS.register(registry);
     }
 
     @Test
@@ -73,6 +71,19 @@ class RateLimiterIT {
         assertThat(refused.getBody()).contains("Rate limit exceeded");
         // One token a minute: the next one is at most 60 s away
         assertThat(Long.parseLong(refused.getHeaders().getFirst(HttpHeaders.RETRY_AFTER))).isBetween(1L, 60L);
+    }
+
+    /**
+     * Refresh and logout carry a 256-bit token, so there is nothing to guess: they are limited like
+     * any API call, not in the small login bucket a client refreshing on schedule would run dry.
+     */
+    @Test
+    void refreshAndLogout_areNotInTheLoginBucket() {
+        for (String path : new String[]{"/auth/refresh", "/auth/logout"}) {
+            var response = client().post().uri(path).contentType(MediaType.APPLICATION_JSON).bodyValue("{}")
+                    .retrieve().onStatus(s -> true, r -> Mono.empty()).toEntity(String.class).block();
+            assertThat(response.getHeaders().getFirst("RateLimit-Limit")).as(path).isEqualTo("20");
+        }
     }
 
     /**
@@ -137,12 +148,6 @@ class RateLimiterIT {
     }
 
     private String bearer(String userId) {
-        return "Bearer " + jwt.generateToken("user-" + userId, userId);
-    }
-
-    static String randomSecret() {
-        byte[] key = new byte[32];
-        new java.security.SecureRandom().nextBytes(key);
-        return Base64.getEncoder().encodeToString(key);
+        return TOKENS.bearer(userId);
     }
 }

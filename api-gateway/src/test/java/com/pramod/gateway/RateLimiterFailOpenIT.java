@@ -3,7 +3,6 @@ package com.pramod.gateway;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 
-import com.pramod.common.security.JwtTokenUtil;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import org.junit.jupiter.api.Test;
@@ -34,12 +33,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 })
 class RateLimiterFailOpenIT {
 
+    private static final TestTokens TOKENS = new TestTokens();
+
     @LocalServerPort
     private int port;
     @LocalManagementPort
     private int managementPort;
-    @Autowired
-    private JwtTokenUtil jwt;
     @Autowired
     private MeterRegistry meterRegistry;
     @Autowired
@@ -48,13 +47,13 @@ class RateLimiterFailOpenIT {
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
         StubBackend.route(registry);
-        registry.add("security.jwt.secret-key", RateLimiterIT::randomSecret);
+        TOKENS.register(registry);
     }
 
     @Test
     void withoutRedis_requestsGoThroughUnlimited_andAreCounted() {
         WebClient client = WebClient.create("http://localhost:" + port);
-        String token = "Bearer " + jwt.generateToken("someone", UUID.randomUUID().toString());
+        String token = TOKENS.bearer(UUID.randomUUID().toString());
 
         for (int i = 0; i < 3; i++) {
             long started = System.nanoTime();
@@ -75,7 +74,7 @@ class RateLimiterFailOpenIT {
     @Test
     void withoutRedis_theLimiterSoonStopsAskingIt() {
         WebClient client = WebClient.create("http://localhost:" + port);
-        String token = "Bearer " + jwt.generateToken("someone", UUID.randomUUID().toString());
+        String token = TOKENS.bearer(UUID.randomUUID().toString());
         for (int i = 0; i < 6; i++) {
             client.get().uri("/api/users/me").header(HttpHeaders.AUTHORIZATION, token)
                     .retrieve().toBodilessEntity().block(Duration.ofSeconds(10));

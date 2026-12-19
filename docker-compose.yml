@@ -1,7 +1,7 @@
 # The whole system with one command:   docker compose up -d --build --wait
 # Only infrastructure, to run services from an IDE:   docker compose up -d --wait mongo kafka redis
 #
-# Needs JWT_SECRET in .env (see .env.example). Host ports are overridable there too
+# Needs JWT_PRIVATE_KEY in .env (see .env.example). Host ports are overridable there too
 # (MONGO_PORT, KAFKA_PORT, REDIS_PORT, GATEWAY_PORT, GRAFANA_PORT, JAEGER_PORT, PROMETHEUS_PORT)
 # when something else already uses them.
 #
@@ -117,7 +117,11 @@ services:
       <<: [*kafka-env, *observability-env]
       SERVER_PORT: 8081
       SPRING_DATA_MONGODB_URI: mongodb://mongo:27017/authdb?directConnection=true
-      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env (see .env.example)}
+      # Signs access tokens. Only auth-service has it: the gateway verifies tokens with the public
+      # keys auth-service publishes at /.well-known/jwks.json, so it holds no secret at all
+      JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:?Set JWT_PRIVATE_KEY in .env (see .env.example)}
+      # Extra public keys to publish during a key rotation (scripts/generate-jwt-key.sh)
+      JWT_PUBLISHED_KEYS: ${JWT_PUBLISHED_KEYS:-}
 
   user-service:
     <<: *spring-service
@@ -188,8 +192,8 @@ services:
     environment:
       <<: *observability-env
       SERVER_PORT: 8080
-      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env (see .env.example)}
       SPRING_DATA_REDIS_HOST: redis
+      # Also where it fetches the keys that verify access tokens (/.well-known/jwks.json)
       AUTH_SERVICE_URL: http://auth-service:8081
       USER_SERVICE_URL: http://user-service:8082
       POST_SERVICE_URL: http://post-service:8083

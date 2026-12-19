@@ -44,7 +44,7 @@ spring:
       # also retry: see the Retry filters
       routes:
         # BCrypt makes registration and login deliberately slow (about 100 ms each, more under load),
-        # so this route gets more time than the rest. No retry: both are POSTs
+        # so this route gets more time than the rest. No retry: all of /auth/** are POSTs
         - id: auth-service
           uri: ${AUTH_SERVICE_URL:http://localhost:8081}
           predicates:
@@ -86,6 +86,20 @@ spring:
                   maxBackoff: 500ms
                   factor: 2
                   basedOnPreviousValue: false
+
+        # auth-service's public keys, for anyone verifying its tokens. Public: a public key can check
+        # a signature, not make one
+        - id: auth-jwks
+          uri: ${AUTH_SERVICE_URL:http://localhost:8081}
+          predicates:
+            - Path=/.well-known/jwks.json
+          filters:
+            - name: CircuitBreaker
+              args:
+                name: auth-service
+                fallbackUri: forward:/fallback/auth-service
+            - name: Retry
+              args: *retry-safe-reads
 
         # Uploads write the image before answering, so posts get more time
         - id: post-service
@@ -226,13 +240,10 @@ springdoc:
       - name: notification-service
         url: /aggregate/notification-service/v3/api-docs
 
-logging:
-  level:
-    org.springframework.cloud.gateway: DEBUG
-
-
 # One token bucket per client and route group (RateLimitProperties). The same averages as the
-# fixed windows these replace, but a burst is capped at capacity and the bucket refills smoothly
+# fixed windows these replace, but a burst is capped at capacity and the bucket refills smoothly.
+# auth: login and register, per IP, where passwords can be guessed. api: everything else, refresh and
+# logout included (a refresh token is 256 random bits: there is nothing to guess)
 gateway:
   rate-limit:
     redis-timeout: 300ms
@@ -243,11 +254,18 @@ gateway:
       capacity: 100
       refill-per-minute: 100
 
+# Access tokens are verified with auth-service's public keys (JwtDecoderConfig, JwksKeySource):
+# the gateway holds no secret, and could not make a token if it wanted to
 security:
   jwt:
-    # No default on purpose: start-up fails fast if the secret is missing
-    secret-key: ${JWT_SECRET}
-    expiration-time: ${JWT_EXPIRATION_MS:3600000}
+    jwks-uri: ${AUTH_JWKS_URI:${AUTH_SERVICE_URL:http://localhost:8081}/.well-known/jwks.json}
+    issuer: social-media-auth
+    audience: social-media-api
+    # A key auth-service stops publishing is trusted here for at most this long
+    jwks-refresh-interval: 5m
+    # A token naming an unknown key triggers at most one fetch per this interval
+    jwks-min-refetch-interval: 30s
+    jwks-timeout: 2s
 
 # Circuit breakers, one per service (the CircuitBreaker filters above) plus one for Redis (the rate
 # limiter). Each watches its last 20 calls; once 10 have been seen, it opens when half of them failed

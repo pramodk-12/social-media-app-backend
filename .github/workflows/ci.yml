@@ -51,7 +51,7 @@ jobs:
 
       # A throwaway signing key for this run only
       - name: Create .env
-        run: echo "JWT_SECRET=$(openssl rand -base64 48 | tr -d '\n')" > .env
+        run: scripts/generate-jwt-key.sh > .env
 
       - name: Build images and start the stack
         run: docker compose up -d --build --wait --wait-timeout 420

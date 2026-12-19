@@ -4,6 +4,10 @@ import com.pramod.common.events.EventHeaders;
 import com.pramod.common.events.Topics;
 import com.pramod.testsupport.KafkaTopicReader;
 import com.pramod.testsupport.TestcontainersConfiguration;
+import com.nimbusds.jose.crypto.RSASSAVerifier;
+import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jwt.SignedJWT;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -33,7 +37,7 @@ import static org.springframework.data.mongodb.core.query.Query.query;
  * and the broker, which mocks cannot reproduce.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "security.jwt.secret-key=aW50ZWdyYXRpb24tdGVzdHMtb25seS1ub3QtYS1yZWFsLXNlY3JldC0wMTIzNDU2Nzg5")
+        properties = "security.tokens.ephemeral-key=true")
 @Import(TestcontainersConfiguration.class)
 class AuthFlowIT {
 
@@ -64,7 +68,29 @@ class AuthFlowIT {
         ResponseEntity<Map> login = http.postForEntity("/auth/login",
                 Map.of("username", name.toUpperCase(), "password", "password123"), Map.class);
         assertThat(login.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat((String) login.getBody().get("token")).isNotBlank();
+        assertThat((String) login.getBody().get("accessToken")).isNotBlank();
+        assertThat((String) login.getBody().get("refreshToken")).hasSize(43);
+        assertThat(login.getBody()).containsEntry("tokenType", "Bearer").containsEntry("expiresInSeconds", 900);
+    }
+
+    /** What the gateway does with a token, done by hand: fetch the public keys, check the signature. */
+    @Test
+    void theAccessToken_verifiesWithTheKeysPublishedAtTheWellKnownPath() throws Exception {
+        String name = unique("keys");
+        register(name, name + "@example.com");
+        String token = (String) http.postForEntity("/auth/login",
+                Map.of("username", name, "password", "password123"), Map.class).getBody().get("accessToken");
+
+        ResponseEntity<String> jwks = http.getForEntity("/.well-known/jwks.json", String.class);
+        assertThat(jwks.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(jwks.getHeaders().getCacheControl()).contains("max-age=300");
+        JWKSet keys = JWKSet.parse(jwks.getBody());
+        assertThat(keys.getKeys()).allMatch(k -> !k.isPrivate());
+
+        SignedJWT jwt = SignedJWT.parse(token);
+        RSAKey key = (RSAKey) keys.getKeyByKeyId(jwt.getHeader().getKeyID());
+        assertThat(jwt.verify(new RSASSAVerifier(key))).isTrue();
+        assertThat(jwt.getJWTClaimsSet().getStringClaim("preferred_username")).isEqualTo(name.toLowerCase());
     }
 
     @Test

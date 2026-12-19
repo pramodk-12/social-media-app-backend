@@ -23,10 +23,14 @@ import reactor.core.publisher.Mono;
 
 import java.net.InetSocketAddress;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Token-bucket rate limiter (see {@link TokenBucket}).
- * /auth/** is limited per IP (brute-force protection); everything else per user and route group.
+ * Login and register are limited per IP, in a small bucket: that is where passwords get guessed, and
+ * every attempt costs a BCrypt hash. Everything else is limited per user (or per IP before login) and
+ * route group, in a larger one; refresh and logout among them: a refresh token is 256 random bits, so
+ * there is nothing to guess, and a client refreshes on a schedule a strict bucket would get in the way of.
  * <p>
  * <b>Fails open.</b> If Redis is down or slower than gateway.rate-limit.redis-timeout, the request
  * goes through unlimited and gateway_ratelimit_requests_total{outcome="fail_open"} counts it, which
@@ -48,6 +52,10 @@ public class RateLimiterFilter implements GlobalFilter, Ordered {
     static final String LIMIT_HEADER = "RateLimit-Limit";
     static final String REMAINING_HEADER = "RateLimit-Remaining";
 
+    /** The group of the strict bucket: every /auth path but the two below. */
+    static final String CREDENTIALS = "auth";
+    private static final Set<String> SESSION_PATHS = Set.of("/auth/refresh", "/auth/logout");
+
     private final TokenBucket tokenBucket;
     private final RateLimitProperties properties;
     private final ProblemResponseWriter problemWriter;
@@ -57,12 +65,12 @@ public class RateLimiterFilter implements GlobalFilter, Ordered {
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
         String path = exchange.getRequest().getURI().getPath();
-        RateLimitProperties.Limit limit = path.startsWith("/auth/") ? properties.auth() : properties.api();
+        String group = routeGroup(path);
+        RateLimitProperties.Limit limit = CREDENTIALS.equals(group) ? properties.auth() : properties.api();
 
         // Trusted: JwtAuthFilter runs first and replaces any client-supplied value
         String userId = exchange.getRequest().getHeaders().getFirst(GatewayHeaders.USER_ID);
         String client = userId != null ? "user:" + userId : "ip:" + clientIp(exchange);
-        String group = routeGroup(path);
         String key = "rate_limit:" + group + ":" + client;
 
         return tokenBucket.take(key, limit)
@@ -115,8 +123,11 @@ public class RateLimiterFilter implements GlobalFilter, Ordered {
         return JwtAuthFilter.ORDER + 1;
     }
 
-    // "/api/posts/123" -> "api/posts", "/auth/login" -> "auth"
+    // "/api/posts/123" -> "api/posts", "/auth/login" -> "auth", "/auth/refresh" -> "auth/session"
     static String routeGroup(String path) {
+        if (SESSION_PATHS.contains(path)) {
+            return "auth/session";
+        }
         String[] segments = path.split("/");
         if (segments.length < 2) {
             return "root";

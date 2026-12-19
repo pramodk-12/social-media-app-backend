@@ -86,3 +86,20 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "{{ $value | humanizePercentage }} of feed pages went out without counts: post-service is failing or slow"
+
+      # The gateway holds no key to verify access tokens with: every authenticated request gets 503.
+      # It has not fetched auth-service's /.well-known/jwks.json since it started
+      - alert: GatewayCannotVerifyTokens
+        expr: min by (instance) (gateway_jwks_keys) == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "The gateway at {{ $labels.instance }} has no keys to verify access tokens: authenticated requests fail"
+
+      # A refresh token was used twice, so its session was revoked. Once in a while it is a client that
+      # retried a refresh whose answer it lost; a run of them is what a stolen token looks like
+      - alert: RefreshTokenReuse
+        expr: sum(increase(auth_refresh_rejected_total{reason="reused"}[15m])) > 3
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value | humanize }} refresh tokens were presented again after use in 15 minutes: possible token theft"

@@ -1,15 +1,17 @@
 package com.pramod.auth.services;
 
+import com.pramod.auth.dto.LoginRequestDto;
 import com.pramod.auth.dto.RegisterRequestDto;
 import com.pramod.auth.entities.AuthUserEntity;
 import com.pramod.auth.repositories.UserRepository;
 import com.pramod.auth.services.impl.AuthServiceImpl;
+import com.pramod.auth.tokens.SessionService;
 import com.pramod.common.events.Topics;
 import com.pramod.common.events.UserCreatedEvent;
 import com.pramod.common.exception.ConflictException;
+import com.pramod.common.exception.UnauthorizedException;
 import com.pramod.common.outbox.MongoTransactions;
 import com.pramod.common.outbox.Outbox;
-import com.pramod.common.security.JwtTokenUtil;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -33,7 +35,7 @@ class AuthServiceImplTest {
     @Mock
     private BCryptPasswordEncoder passwordEncoder;
     @Mock
-    private JwtTokenUtil jwtTokenUtil;
+    private SessionService sessions;
     @Mock
     private MongoTransactions transactions;
     @Mock
@@ -76,5 +78,34 @@ class AuthServiceImplTest {
                 () -> authService.register(new RegisterRequestDto("alice", "alice@example.com", "password123")));
 
         verifyNoInteractions(outbox);
+    }
+
+    @Test
+    void login_withTheRightPassword_startsASession() {
+        AuthUserEntity alice = user("ACTIVE");
+        when(userRepository.findByUsername("alice")).thenReturn(Optional.of(alice));
+        when(passwordEncoder.matches("password123", "hash")).thenReturn(true);
+
+        authService.login(new LoginRequestDto(" Alice ", "password123"));
+
+        verify(sessions).start(alice);
+    }
+
+    @Test
+    void login_withAWrongPassword_orToADisabledAccount_isTheSame401_andStartsNoSession() {
+        when(userRepository.findByUsername("alice")).thenReturn(Optional.of(user("ACTIVE")), Optional.of(user("DISABLED")));
+        when(passwordEncoder.matches(any(), eq("hash"))).thenReturn(false, true);
+
+        UnauthorizedException wrongPassword = assertThrows(UnauthorizedException.class,
+                () -> authService.login(new LoginRequestDto("alice", "wrong")));
+        UnauthorizedException disabled = assertThrows(UnauthorizedException.class,
+                () -> authService.login(new LoginRequestDto("alice", "password123")));
+
+        org.assertj.core.api.Assertions.assertThat(disabled.getMessage()).isEqualTo(wrongPassword.getMessage());
+        verifyNoInteractions(sessions);
+    }
+
+    private static AuthUserEntity user(String status) {
+        return AuthUserEntity.builder().id("u1").username("alice").passwordHash("hash").accountStatus(status).build();
     }
 }

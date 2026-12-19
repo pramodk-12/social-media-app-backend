@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Smoke test for the running stack (docker compose up -d --wait), through the gateway only.
-# One user journey across every service: register, login, profile, follow, post, feed, notifications,
+# One user journey across every service: register, login, tokens (published keys, refresh, reuse,
+# logout, forged tokens), profile, follow, post, feed, notifications,
 # likes, comments and counts, delete; then checks the events on Kafka (through the kafka container), that a redelivered event is
 # absorbed by every consumer, that a celebrity's posts reach feeds without fan-out (the compose stack
 # sets the celebrity threshold to 2 followers), that the request was traced end to end, that metrics
 # and dashboards are live, that the stack degrades and recovers when post-service is stopped (it stops
 # and starts the post-service container), and finally that the rate limiter refuses a client that
 # spends its bucket.
-# Each run makes 6 /auth calls; the gateway allows 10 per IP, refilling 10 a minute, so wait about
-# half a minute between runs.
+# Each run makes 6 login and register calls; the gateway allows 10 per IP, refilling 10 a minute, so
+# wait about half a minute between runs. (Refresh and logout are limited like any other API call.)
 # Usage: scripts/smoke-test.sh [gateway-url]     (default http://localhost:8080)
 # Observability URLs default to the compose ports: PROMETHEUS_URL, JAEGER_URL, GRAFANA_URL
 set -uo pipefail
@@ -33,8 +34,12 @@ call() { # curl args... -> sets STATUS and BODY
 json() { "$PY" -c "import sys, json; d = json.load(sys.stdin); print($1)" <<< "$BODY"; }
 register() { call -X POST "$G/auth/register" -H 'Content-Type: application/json' \
   -d "{\"username\":\"$1\",\"email\":\"$1@example.com\",\"password\":\"password123\"}"; }
+# login <user>: prints the access token; the whole response is kept in $TMP/login-<user>
 login() { call -X POST "$G/auth/login" -H 'Content-Type: application/json' \
-  -d "{\"username\":\"$1\",\"password\":\"password123\"}"; json "d['token']"; }
+  -d "{\"username\":\"$1\",\"password\":\"password123\"}"; echo "$BODY" > "$TMP/login-$1"; json "d['accessToken']"; }
+refresh_token_of() { "$PY" -c "import sys, json; print(json.load(sys.stdin)['refreshToken'])" < "$TMP/login-$1"; }
+# session <refresh|logout> <refresh token>
+session() { call -X POST "$G/auth/$1" -H 'Content-Type: application/json' -d "{\"refreshToken\":\"$2\"}"; }
 # eventually <seconds> <command...>: retries until the command succeeds (asynchronous consumers)
 eventually() { local end=$((SECONDS + $1)); shift; until "$@"; do [ $SECONDS -ge $end ] && return 1; sleep 1; done; }
 # prom <PromQL>: the first result's value, or empty
@@ -49,10 +54,35 @@ check "login returns tokens" yes "$([ -n "$TA" ] && [ -n "$TB" ] && echo yes)"
 call "$G/api/users/me"; check "no token -> 401" 401 "$STATUS"
 check "gateway error carries a traceId" yes "$([ -n "$(json "d.get('traceId', '')")" ] && echo yes)"
 
+# ---------- tokens: RS256 with published keys, rotating refresh tokens ----------
+
+call "$G/.well-known/jwks.json"
+check "auth-service's public keys are published through the gateway" "200 RSA False" \
+  "$STATUS $(json "d['keys'][0]['kty']") $(json "any('d' in k for k in d['keys'])")"
+# Alice's header and signature around bob's payload: a valid signature, but not over these claims
+FORGED="${TA%%.*}.$(echo "$TB" | cut -d. -f2).${TA##*.}"
+call "$G/api/users/me" -H "Authorization: Bearer $FORGED" -D "$TMP/auth-headers"
+check "a token whose payload was swapped -> 401, invalid_token (RFC 6750)" "401 yes" \
+  "$STATUS $(grep -qi '^www-authenticate: Bearer error="invalid_token"' "$TMP/auth-headers" && echo yes)"
+
+RA1=$(refresh_token_of "$A")
+session refresh "$RA1"; RA2=$(json "d['refreshToken']"); TA2=$(json "d['accessToken']")
+check "a refresh token buys a new pair, and a new refresh token" "200 yes" "$STATUS $([ -n "$RA2" ] && [ "$RA2" != "$RA1" ] && echo yes)"
+call "$G/api/users/me" -H "Authorization: Bearer $TA2"
+check "the refreshed access token works (user-service answers, 200 or 404 before its profile exists)" yes \
+  "$([ "$STATUS" = 200 ] || [ "$STATUS" = 404 ] && echo yes)"
+session refresh "$RA1"; check "the used refresh token presented again -> 401" 401 "$STATUS"
+session refresh "$RA2"; check "and that reuse ended the session: the newer refresh token -> 401 too" 401 "$STATUS"
+RB1=$(refresh_token_of "$B")
+session logout "$RB1"; check "logout -> 204" 204 "$STATUS"
+session refresh "$RB1"; check "after logout the refresh token -> 401" 401 "$STATUS"
+
 profile_ready() { call "$G/api/users/me" -H "Authorization: Bearer $1"; [ "$STATUS" = 200 ]; }
 eventually 30 profile_ready "$TA"; check "user-service projected alice's profile (user.events: user.created)" 200 "$STATUS"
 A_ID=$(json "d['id']")
 eventually 30 profile_ready "$TB"; B_ID=$(json "d['id']")
+call "$G/api/users/me" -H "Authorization: Bearer $TB" -H "X-User-Id: $A_ID"
+check "a client-sent X-User-Id is ignored: bob still gets his own profile" "$B_ID" "$(json "d['id']")"
 
 call -X POST "$G/api/follow/$A_ID" -H "Authorization: Bearer $TB"
 check "bob follows alice -> 204" 204 "$STATUS"

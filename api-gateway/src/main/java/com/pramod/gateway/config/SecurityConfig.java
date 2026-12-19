@@ -11,9 +11,14 @@ public class SecurityConfig {
     @Bean
     public SecurityWebFilterChain springSecurityFilterChain(ServerHttpSecurity http) throws Exception {
         http
-                .csrf(ServerHttpSecurity.CsrfSpec::disable) // 👈 Disable CSRF (recommended syntax)
+                // No cookies or sessions: every call carries its bearer token, so there is nothing to forge
+                .csrf(ServerHttpSecurity.CsrfSpec::disable)
+                // Authentication happens in JwtAuthFilter, a gateway filter, which sees the route; this
+                // chain only switches off Spring Security's defaults (login page, basic auth)
+                .httpBasic(ServerHttpSecurity.HttpBasicSpec::disable)
+                .formLogin(ServerHttpSecurity.FormLoginSpec::disable)
                 .authorizeExchange(auth -> auth
-                        .anyExchange().permitAll() // 👈 Temporarily allow all at the Security level
+                        .anyExchange().permitAll()
                 );
 
         return http.build();
